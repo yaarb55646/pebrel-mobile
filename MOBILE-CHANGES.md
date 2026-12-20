@@ -52,3 +52,7 @@ Next59 曾在真机上传 512 KiB 文件时遇到连接中断。阅读连接重�
 | 本地交付检查器 | 35 项通过 | 检查器自身的测试用例。 |
 
 本次复核未重新构建 APK，未在真机上验证 Next60 上传中断后的重试、网络切换或后台耗电。以上结果仅对应本次源码快照和测试环境。
+
+## 界面示例来源
+
+首页三张图由 [Next60 源码](https://github.com/yaarb55646/pebrel-mobile/commit/a576f3af246209cc5dd386255dd23366fe67d469)在 Robolectric API 28 原生绘图模式下生成。示例复用[会话首页](mobile/android/app/src/test/java/io/github/kuddev/pebrel/mobile/ui/AgentHomeVisualTest.kt)、[Pi 任务](mobile/android/app/src/test/java/io/github/kuddev/pebrel/mobile/ui/PiReaderLayoutTest.kt)和 [Codex 阅读页](mobile/android/app/src/test/java/io/github/kuddev/pebrel/mobile/ui/ReaderRedesignTest.kt)的模拟数据与交互，在临时测试中加上应用主题和背景 Surface，按 390 × 844 的画布捕获。图片仅展示布局，真机键盘、流畅度和网络行为需另行验证。

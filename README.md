@@ -8,6 +8,14 @@
 
 [本版贡献与测试](MOBILE-CHANGES.md) · [Pi 配对与文件收发](mobile/pi-reader/README.md) · [内置 Tailscale](mobile/tailnet/README.md) · [与上游基线的差异](https://github.com/yaarb55646/pebrel-mobile/compare/5eb7190dc099f0e5c3b8b679e39e54b885658e8e...main)
 
+<p align="center">
+  <img src="docs/screenshots/mobile-next60-sessions.png" alt="手机会话列表中的 Codex、Claude Code 和 Pi" width="31%" />
+  <img src="docs/screenshots/mobile-next60-pi-tasks.png" alt="Pi 阅读页与展开的任务进度" width="31%" />
+  <img src="docs/screenshots/mobile-next60-codex-tool.png" alt="Codex 回复中展开的工具调用和返回结果" width="31%" />
+</p>
+
+<p align="center"><sub>会话列表 · Pi 任务进度 · Codex 工具调用<br />使用 Next60 的 Compose 组件和模拟会话在 Robolectric 中渲染。</sub></p>
+
 ## 用手机接着做什么
 
 | 场景 | 手机上可以做的事 |
