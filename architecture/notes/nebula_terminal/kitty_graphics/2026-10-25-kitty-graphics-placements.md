@@ -24,7 +24,7 @@ maximum pixel box and stretches that box across the whole preview rectangle.
 
 The repository already owns one lifetime model for grid images: cells carry
 `ImageCell`, and a renderer keeps only weak references
-([grid-owned images](../../term/2026-09-27-grid-owned-inline-images.md)). The
+([grid-owned images](../term/2026-09-27-grid-owned-inline-images.md)). The
 Kitty protocol has to join that model, not run beside it.
 
 ## Evidence

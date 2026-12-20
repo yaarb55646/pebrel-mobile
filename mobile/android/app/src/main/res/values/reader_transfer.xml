@@ -1,0 +1,23 @@
+<resources>
+    <string name="codex_questions">Codex questions</string>
+    <string name="codex_check_terminal">Check in terminal · Shift + ←</string>
+    <string name="transfer_title">File transfer</string>
+    <string name="transfer_limit">Up to 10 MiB per file</string>
+    <string name="transfer_invalid">Unsupported file type or name</string>
+    <string name="transfer_changed">File changed. Refresh the list.</string>
+    <string name="transfer_update">Update the Pi Reader extension and restart Pi.</string>
+    <string name="transfer_unavailable">Transfer failed. Check the Pi connection and file permissions.</string>
+    <string name="transfer_full">Uploaded. The draft is full.</string>
+    <string name="transfer_interrupted">Upload interrupted. Retry when connected.</string>
+    <string name="transfer_denied">Cannot access this file. Select it again.</string>
+    <string name="transfer_detached">Uploaded. Session unconfirmed. Copy the path below.</string>
+    <string name="transfer_retry">Retry upload (%1$d KiB confirmed)</string>
+    <string name="transfer_added">Uploaded. Path added to draft.</string>
+    <string name="transfer_saved">File saved</string>
+    <string name="transfer_started">Pi launch requested in a new tab</string>
+    <string name="transfer_start">Start Pi in a new tab</string>
+    <string name="transfer_upload">Upload a photo or file</string>
+    <string name="transfer_outbox">Computer outbox</string>
+    <string name="transfer_empty">No downloadable files</string>
+    <string name="transfer_download">Download</string>
+</resources>

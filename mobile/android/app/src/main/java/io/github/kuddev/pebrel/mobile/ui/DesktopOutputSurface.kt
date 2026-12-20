@@ -25,12 +25,14 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.viewinterop.AndroidView
 import io.github.kuddev.pebrel.terminal.TerminalFrame
 import io.github.kuddev.pebrel.terminal.TerminalSnapshotView
 import io.github.kuddev.pebrel.terminal.TerminalInputTarget
+import io.github.kuddev.pebrel.terminal.TerminalViewport
 import io.github.kuddev.pebrel.mobile.PebrelApplication
 import io.github.kuddev.pebrel.mobile.R
 import io.github.kuddev.pebrel.mobile.session.TerminalPreferenceValues
@@ -56,10 +58,14 @@ internal fun DesktopOutputSurface(
     onHistoryPage: ((Long?) -> Unit)? = null,
     zoomScale: Float = 1f,
     onZoomScale: (Float) -> Unit = {},
+    remoteScrollEnabled: Boolean = false,
+    onViewportChanged: ((TerminalViewport) -> Unit)? = null,
+    initialViewport: TerminalViewport? = null,
 ) {
     val legacyText = frame == null && text.isNotEmpty()
     var lastKeyboardRequest by remember(identity) { mutableIntStateOf(keyboardRequest) }
     var inputView by remember(identity) { mutableStateOf<TerminalSnapshotView?>(null) }
+    var following by remember(identity) { mutableStateOf(true) }
     val zoomFeedback = rememberTerminalZoomFeedback(identity)
     Box(modifier) {
         // 旧桌面只返回文本，也必须保留同一原生 IME 所有者；不把输出伪装成可编辑文本或虚构光标。
@@ -72,6 +78,7 @@ internal fun DesktopOutputSurface(
                     view.onZoomChanged = null
                     view.onZoomScaleChanged = null
                     view.onHistoryPage = null
+                    view.onViewportChanged = null
                     if (inputView === view) inputView = null
                 }, update = { view ->
                 inputView = view
@@ -82,6 +89,7 @@ internal fun DesktopOutputSurface(
                 view.onZoomScaleChanged = onZoomScale
                 view.wrapLines = wrapLines
                 view.onZoomChanged = zoomFeedback::update
+                view.restoreViewport(initialViewport)
                 view.frame = frame
                 view.contentDescription = frame?.text().orEmpty()
                 view.importantForAccessibility = if (legacyText) View.IMPORTANT_FOR_ACCESSIBILITY_NO
@@ -89,7 +97,12 @@ internal fun DesktopOutputSurface(
                 view.inputTarget = inputTarget
                 view.pasteTarget = pasteTarget
                 view.scrollTarget = scrollTarget
+                view.remoteScrollEnabled = remoteScrollEnabled
                 view.onHistoryPage = onHistoryPage
+                view.onViewportChanged = onViewportChanged?.let { callback -> { viewport ->
+                    following = viewport.following
+                    callback(viewport)
+                } }
                 if (lastKeyboardRequest != keyboardRequest) {
                     lastKeyboardRequest = keyboardRequest
                     view.post { if (view.isAttachedToWindow) view.showKeyboard() }
@@ -105,6 +118,10 @@ internal fun DesktopOutputSurface(
                 Modifier.align(Alignment.Center).padding(16.dp))
         }
         TerminalZoomIndicator(zoomFeedback)
+        if (!following && frame?.history?.applicationScroll == false) TextButton(
+            { following = true; inputView?.returnToLatest() },
+            modifier = Modifier.align(Alignment.BottomEnd).padding(8.dp).testTag("terminal-latest"),
+        ) { Text(stringResource(R.string.terminal_latest_output)) }
     }
 }
 

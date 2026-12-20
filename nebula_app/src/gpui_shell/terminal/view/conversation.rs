@@ -101,7 +101,12 @@ impl TerminalView {
                 ApiError::new("conversation_unavailable", "the pane environment is unavailable")
             })?)
         };
-        Ok(Source { identity, path, location, cwd: self.cwd.clone() })
+        let pi_reader = self
+            .pi_reader
+            .as_ref()
+            .filter(|(id, _)| identity.kind == "pi" && *id == identity.session_id)
+            .map(|(_, cursor)| cursor.clone());
+        Ok(Source { identity, path, location, cwd: self.cwd.clone(), pi_reader })
     }
 
     fn conversation_prompt(&mut self) -> Option<(u64, Prompt)> {

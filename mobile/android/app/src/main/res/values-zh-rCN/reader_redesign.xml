@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="reader_remote_terminal">远程终端</string>
+    <string name="reader_more">更多阅读选项</string>
+    <string name="reader_terminal_hint">终端提示 · 点击查看详情</string>
+    <string name="reader_terminal_colour">终端红字提示 · 点击查看详情</string>
+    <string name="reader_terminal_retry">终端重试提示 · 点击查看详情</string>
+    <string name="reader_context_used">上下文已用 %1$s%%</string>
+    <string name="reader_context_unknown">暂无上下文用量</string>
+    <string name="reader_completed_duration">耗时 %1$s</string>
+    <string name="reader_me">我</string>
+    <string name="reader_raw_reply">原始回答记录</string>
+    <string name="reader_immersive">沉浸阅读</string>
+</resources>

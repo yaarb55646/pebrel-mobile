@@ -1,3 +1,5 @@
+> 以下は上流の Pebrel デスクトップ版の説明です。このリポジトリの Android 版については [Pebrel Mobile](README.md) をご覧ください。
+
 <p align="center">
   <img src="extra/logo/nebula.png" alt="Pebrel Titanium のアイコン" width="148" height="148" />
 </p>

@@ -37,7 +37,7 @@ class GitScreenTest {
 
     @After fun close() { scope.cancel() }
 
-    private fun show(readonly: Boolean = false) {
+    private fun show(readonly: Boolean = false, previewOnly: Boolean = false) {
         val controller = DesktopGit(target, scope, { method, params ->
             calls += method to JSONObject(params.toString())
             when (method) {
@@ -58,11 +58,22 @@ class GitScreenTest {
             MaterialTheme {
                 Box(Modifier.requiredSize(360.dp, 600.dp).testTag("git-page")) {
                     GitScreenContent(target, "Computer", state, null, !readonly, draft,
-                        { draft = it }, controller, {})
+                        { draft = it }, controller, {}, previewOnly)
                 }
             }
         }
         compose.waitForIdle()
+    }
+
+    @Test fun readerPreviewReadsChangesWithoutOfferingWritesEvenWithInputPermission() {
+        show(previewOnly = true)
+        compose.onNodeWithText("History").assertDoesNotExist()
+        compose.onNodeWithContentDescription("Commit message").assertDoesNotExist()
+        compose.onNodeWithContentDescription("Stage README.md").assertDoesNotExist()
+        compose.onNodeWithContentDescription("README.md").performClick()
+        compose.onNodeWithText("+changed").assertIsDisplayed()
+        compose.onNodeWithText("Stage").assertDoesNotExist()
+        compose.runOnIdle { assertEquals(listOf("git.status", "git.diff"), calls.map { it.first }) }
     }
 
     @Test fun compactPageShowsFilesBeforeTheDockedCommitBarAndKeepsFullPathInDetails() {

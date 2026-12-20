@@ -430,6 +430,7 @@ pub struct TerminalView {
     /// Hook-reported identity for exact resume/fork. Process/title inference is
     /// never accepted here because a wrong id would continue the wrong chat.
     pub ai_session: Option<crate::display::AiSessionIdentity>,
+    pub(super) pi_reader: Option<(String, crate::ai_hook::PiReaderCursor)>,
     /// A hook is not guaranteed to be present when a pane starts. The Codex
     /// rollout probe runs in the background and uses this generation to reject
     /// a result from a previous foreground command.

@@ -3,6 +3,7 @@ package io.github.kuddev.pebrel.mobile.session
 import android.os.Looper
 import androidx.test.core.app.ApplicationProvider
 import io.github.kuddev.pebrel.mobile.connection.*
+import io.github.kuddev.pebrel.terminal.TerminalViewport
 import kotlinx.coroutines.*
 import kotlinx.coroutines.test.*
 import okhttp3.HttpUrl.Companion.toHttpUrl
@@ -13,11 +14,113 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import java.util.concurrent.atomic.AtomicInteger
 
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [28])
 class DesktopRecoveryTest {
+    @Test fun failedFreshHistoryReadDoesNotGrantReaderTerminalInput() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val link = Link(historySupported = true)
+        val repository = SessionRepository(ApplicationProvider.getApplicationContext(), loadSavedRelays = { emptyList() }) { link }
+        link.intercept = { request ->
+            if (request.optString("method") == "pane.read") {
+                link.receive(JSONObject().put("id", request.getString("id")).put("ok", false)
+                    .put("error", JSONObject().put("code", "runtime_unavailable")))
+                true
+            } else false
+        }
+        var watcher: Job? = null
+        var input: DesktopTerminalInput? = null
+        try {
+            repository.foregroundChanged(true)
+            repository.connectRelay(RelayProfile("wss://example.com", "history-fail", "a".repeat(43), "PC"))
+            awaitState { repository.desktops.value.singleOrNull()?.status == "ready" }
+            val desktop = repository.desktops.value.single()
+            val pane = desktop.panes.single()
+            input = repository.desktopInput(desktop.id, pane, observation = "fresh")
+            watcher = launch { repository.watchDesktop(desktop.id, pane, "fresh") }
+            awaitState { repository.output.value.historyFailed }
+            assertNull(repository.output.value.observation)
+            assertFalse(input.text("must wait for a real screen"))
+            runCurrent()
+            assertTrue(link.methods.none { it == "pane.prompt" })
+        } finally { watcher?.cancel(); input?.close(); repository.foregroundChanged(false); repository.closeAll(); Dispatchers.resetMain() }
+    }
+
+    @Test fun failedHistoryReadOnResumeKeepsThePreviousPageUntilRetry() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val link = Link(historySupported = true)
+        val repository = SessionRepository(ApplicationProvider.getApplicationContext(), loadSavedRelays = { emptyList() }) { link }
+        val phase = AtomicInteger(0)
+        link.intercept = { request ->
+            if (request.optString("method") != "pane.read") false
+            else {
+                val response = JSONObject().put("id", request.getString("id"))
+                val stage = phase.get()
+                if (stage == 1) {
+                    response.put("ok", false).put("error", JSONObject().put("code", "runtime_unavailable"))
+                } else {
+                    val glyph = if (stage == 0) "a" else "b"
+                    response.put("ok", true).put("result", JSONObject("""{"text":"$glyph","screen":{
+                        "version":1,"columns":1,"rows":[[["$glyph",1,0,0,0]],[["z",1,0,0,0]]],
+                        "palette":[],"cursor":[0,1,1],"wrapped":[false,false],
+                        "history":{"first":40,"oldest":40,"end":42,"live_start":41,"live_rows":1,"application_scroll":false}}}"""))
+                }
+                link.receive(response)
+                true
+            }
+        }
+        val observation = "resume-history"
+        val savedViewport = TerminalViewport(40, 40, false)
+        var watcher: Job? = null
+        var input: DesktopTerminalInput? = null
+        try {
+            repository.setTerminalColors(IntArray(19))
+            repository.foregroundChanged(true)
+            repository.connectRelay(RelayProfile("wss://example.com", observation, "a".repeat(43), "PC"))
+            awaitState(stage = "desktop with input permission") {
+                repository.desktops.value.singleOrNull()?.let { it.status == "ready" && it.allowInput } == true
+            }
+            val desktop = repository.desktops.value.single()
+            val pane = desktop.panes.single()
+            watcher = launch { repository.watchDesktop(desktop.id, pane, observation) }
+            awaitState(stage = "initial history page") { repository.output.value.observation == observation }
+            val original = repository.output.value
+            assertEquals("a", original.frame?.rows?.first()?.text)
+            repository.desktopViewport(desktop.id, pane, savedViewport, original.readOwner)
+            repository.foregroundChanged(false)
+            watcher.cancelAndJoin()
+
+            phase.set(1)
+            repository.foregroundChanged(true)
+            input = repository.desktopInput(desktop.id, pane, observation = observation)
+            watcher = launch { repository.watchDesktop(desktop.id, pane, observation) }
+            awaitState(stage = "failed history read on resume") { repository.output.value.historyFailed }
+            assertNull(repository.output.value.observation)
+            assertFalse(input.text("must wait for the resumed read"))
+            assertSame("keep the visible page during a failed resumed read", original.frame, repository.output.value.frame)
+            assertEquals("a", repository.output.value.text)
+            assertEquals(savedViewport, repository.output.value.viewport)
+            assertEquals(40L, link.requests.last { it.optString("method") == "pane.read" }.getJSONObject("params")
+                .getJSONObject("screen_history").getLong("start"))
+
+            phase.set(2)
+            repository.readDesktop(desktop.id, pane)
+            awaitState(stage = "successful history retry") { repository.output.value.observation == observation }
+            assertFalse(repository.output.value.historyFailed)
+            assertEquals("b", repository.output.value.frame?.rows?.first()?.text)
+            assertEquals(savedViewport, repository.output.value.viewport)
+        } finally {
+            watcher?.cancel()
+            input?.close()
+            repository.foregroundChanged(false)
+            repository.closeAll()
+            Dispatchers.resetMain()
+        }
+    }
+
     @Test fun conversationReadStartedBeforeAnAnswerCannotRestoreOldButtons() = runTest {
         fun page(prompt: Boolean) = JSONObject().put("identity", JSONObject().put("kind", "codex").put("session_id", "native").put("epoch", 4))
             .put("unchanged", false).put("messages", org.json.JSONArray()).put("revision", "revision")
@@ -67,15 +170,17 @@ class DesktopRecoveryTest {
     }
 
     private class Link(private val autoSnapshot: Boolean = true, private val scrollSupported: Boolean = false, private val historySupported: Boolean = false,
-                       private val failure: DesktopFailureKind? = null) : DesktopTransport {
+                       private val failure: DesktopFailureKind? = null, private val stallOpen: Boolean = false) : DesktopTransport {
         lateinit var receive: (JSONObject) -> Unit
         lateinit var lost: (Throwable?) -> Unit
         var closed = false
+        var intercept: ((JSONObject) -> Boolean)? = null
         val methods = java.util.concurrent.CopyOnWriteArrayList<String>()
         val requests = java.util.concurrent.CopyOnWriteArrayList<JSONObject>()
         override suspend fun open(allowInput: Boolean, receive: (JSONObject) -> Unit, disconnected: (Throwable?) -> Unit) {
             this.receive = receive
             lost = disconnected
+            if (stallOpen) awaitCancellation()
             failure?.let { throw DesktopConnectionFailure(it) }
             receive(JSONObject().put("type", "mobile.ready").put("protocol", "pebrel.mobile.relay").put("version", 1)
                 .put("capabilities", JSONObject().put("input", true).put("terminal_scroll", scrollSupported).put("terminal_history", historySupported)))
@@ -84,6 +189,7 @@ class DesktopRecoveryTest {
             val method = frame.getString("method")
             methods += method
             requests += JSONObject(frame.toString())
+            if (intercept?.invoke(frame) == true) return
             receive(JSONObject().put("id", frame.getString("id")).put("ok", true).put("result", JSONObject()))
             if (method == "events.subscribe" && autoSnapshot) receive(JSONObject("""{
                 "event":"runtime.snapshot","data":{"process_id":11,"windows":[{"id":1,"tabs":[
@@ -91,6 +197,153 @@ class DesktopRecoveryTest {
             """))
         }
         override fun close() { closed = true }
+    }
+
+    @Test fun readerStatusRejectsResponseFromReplacedAgentAndDoesNotEnableInput() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val link = Link()
+        val repository = SessionRepository(ApplicationProvider.getApplicationContext(), loadSavedRelays = { emptyList() }) { link }
+        fun snapshot(session: String) = JSONObject("""{"event":"runtime.snapshot","data":{"process_id":11,"windows":[
+            {"id":1,"tabs":[{"panes":[{"id":2,"title":"Codex","task_state":"running",
+            "agent":{"kind":"codex","session_id":"$session"}}]}]}]}}""")
+        try {
+            repository.foregroundChanged(true)
+            repository.connectRelay(RelayProfile("wss://example.com", "status", "a".repeat(43), "PC"))
+            awaitState(stage = "reader ready") { repository.desktops.value.singleOrNull()?.status == "ready" }
+            link.receive(snapshot("first"))
+            awaitState(stage = "reader first agent") { repository.desktops.value.single().panes.first().agent?.session == "first" }
+            val desktop = repository.desktops.value.single()
+            val target = ReaderTerminalTarget.capture(desktop, desktop.panes.first())!!
+            val pending = CompletableDeferred<JSONObject>()
+            link.intercept = { frame -> if (frame.getString("method") == "pane.read") { pending.complete(frame); true } else false }
+            // Transport timeouts use real time while the test pumps Android's main looper.
+            val read = async(Dispatchers.IO) { runCatching { repository.readerStatus(target) } }
+            awaitState(stage = "reader pane.read request") { pending.isCompleted }
+            link.receive(snapshot("second"))
+            awaitState(stage = "reader replacement agent") { repository.desktops.value.single().panes.first().agent?.session == "second" }
+            link.receive(JSONObject().put("id", pending.await().getString("id")).put("ok", true)
+                .put("result", JSONObject().put("text", "Context 16% used")))
+            assertEquals("conversation_identity_changed", (read.await().exceptionOrNull() as DesktopRpcFailure).code)
+            assertTrue(link.methods.none { it in setOf("pane.send_key", "pane.prompt") })
+        } finally { repository.foregroundChanged(false); repository.closeAll(); Dispatchers.resetMain() }
+    }
+
+    @Test fun readerStatusRemembersUnsupportedScreenWithoutChangingViewport(): Unit = runBlocking {
+        val link = Link()
+        val client = DesktopRuntimeClient(link, {}, {})
+        link.intercept = { frame ->
+            if (frame.optString("method") == "pane.read" && frame.getJSONObject("params").has("screen")) {
+                link.receive(JSONObject().put("id", frame.getString("id")).put("ok", false)
+                    .put("error", JSONObject().put("code", "invalid_params")))
+                true
+            } else false
+        }
+        try {
+            client.connect(false)
+            val params = JSONObject().put("window_id", 1).put("pane_id", 2).put("lines", 40)
+            repeat(2) { client.readPaneStatus(params) }
+            val reads = link.requests.filter { it.optString("method") == "pane.read" }.map { it.getJSONObject("params") }
+            assertEquals(3, reads.size)
+            assertEquals(1, reads.count { it.optBoolean("screen") })
+            assertTrue(reads.all { it.getInt("lines") == 40 && !it.has("screen_viewport") && !it.has("screen_history") && !it.has("screen_since") })
+        } finally { client.close() }
+    }
+
+    @Test fun readerTerminalInputRejectsSamePaneAfterAgentSessionReplacement() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val link = Link()
+        val repository = SessionRepository(ApplicationProvider.getApplicationContext(), loadSavedRelays = { emptyList() }) { link }
+        fun snapshot(session: String) = JSONObject("""{"event":"runtime.snapshot","data":{"process_id":11,"windows":[
+            {"id":1,"tabs":[{"label":"Project","panes":[{"id":2,"title":"Codex","cwd":"D:/work",
+            "task_state":"running","agent":{"kind":"codex","name":"Codex","session_id":"$session"}}]}]}]}}""")
+        var input: DesktopTerminalInput? = null
+        try {
+            repository.foregroundChanged(true)
+            repository.connectRelay(RelayProfile("wss://example.com", "pc", "a".repeat(43), "PC"))
+            awaitState { repository.desktops.value.singleOrNull()?.status == "ready" }
+            link.receive(snapshot("first"))
+            awaitState { repository.desktops.value.single().panes.single().agent?.session == "first" }
+            val desktop = repository.desktops.value.single()
+            val pane = desktop.panes.single()
+            input = repository.desktopInput(desktop.id, pane, ReaderTerminalTarget.capture(desktop, pane))
+            assertTrue(input.text("accepted"))
+            runCurrent()
+            awaitState { link.methods.count { it == "pane.prompt" } == 1 }
+            link.receive(snapshot("replacement"))
+            awaitState { repository.desktops.value.single().panes.single().agent?.session == "replacement" }
+            assertFalse(input.text("must not reach replacement"))
+            runCurrent()
+            assertEquals(1, link.methods.count { it == "pane.prompt" })
+        } finally { input?.close(); repository.foregroundChanged(false); repository.closeAll(); Dispatchers.resetMain() }
+    }
+
+    @Test fun readerInputWaitsForItsOwnFreshObservationAndDoesNotReuseCachedScreen() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val link = Link()
+        val repository = SessionRepository(ApplicationProvider.getApplicationContext(), loadSavedRelays = { emptyList() }) { link }
+        val pendingRead = CompletableDeferred<JSONObject>()
+        link.intercept = { frame ->
+            if (frame.optString("method") == "pane.read") { pendingRead.complete(JSONObject(frame.toString())); true } else false
+        }
+        var watcher: Job? = null
+        var input: DesktopTerminalInput? = null
+        try {
+            repository.foregroundChanged(true)
+            repository.connectRelay(RelayProfile("wss://example.com", "pc", "a".repeat(43), "PC"))
+            awaitState { repository.desktops.value.singleOrNull()?.status == "ready" }
+            val desktop = repository.desktops.value.single()
+            val pane = desktop.panes.single()
+            repository.output.value = DesktopOutput("${desktop.id}:1:2", "Old approval", observation = "old")
+            input = repository.desktopInput(desktop.id, pane, observation = "new")
+            assertFalse(input.text("before refresh"))
+            watcher = launch { repository.watchDesktop(desktop.id, pane, "new") }
+            awaitState { pendingRead.isCompleted }
+            assertEquals("", repository.output.value.text)
+            assertNull(repository.output.value.observation)
+            assertFalse(input.text("while awaiting first frame"))
+            val frame = pendingRead.await()
+            link.receive(JSONObject().put("id", frame.getString("id")).put("ok", true)
+                .put("result", JSONObject().put("text", "Current terminal")))
+            awaitState { repository.output.value.observation == "new" }
+            assertEquals("Current terminal", repository.output.value.text)
+            assertTrue(input.text("after fresh frame"))
+            runCurrent()
+            awaitState { link.methods.count { it == "pane.prompt" } == 1 }
+            repository.leaveDesktopPane()
+            assertNull(repository.output.value.observation)
+            watcher.join()
+            assertFalse(input.text("after leaving"))
+        } finally { watcher?.cancel(); input?.close(); repository.foregroundChanged(false); repository.closeAll(); Dispatchers.resetMain() }
+    }
+
+    @Test fun readerGuardIsRecheckedInsideTheWriterLockWithoutDisconnectingOtherRequests(): Unit = runBlocking {
+        val entered = java.util.concurrent.CountDownLatch(1)
+        val release = java.util.concurrent.CountDownLatch(1)
+        val link = Link()
+        val client = DesktopRuntimeClient(link, {}, {})
+        val valid = java.util.concurrent.atomic.AtomicBoolean(true)
+        link.intercept = { frame ->
+            if (frame.optString("method") == "pane.prompt") {
+                entered.countDown()
+                check(release.await(5, java.util.concurrent.TimeUnit.SECONDS))
+            }
+            false
+        }
+        try {
+            client.connect(true)
+            val first = async(Dispatchers.Default) { client.dispatchInput("pane.prompt", JSONObject().put("text", "first")).await() }
+            check(withContext(Dispatchers.IO) { entered.await(5, java.util.concurrent.TimeUnit.SECONDS) })
+            val queued = async(Dispatchers.Default) {
+                runCatching { client.dispatchInput("pane.send_key", JSONObject().put("key", "enter")) { valid.get() }.await() }
+            }
+            valid.set(false)
+            release.countDown()
+            first.await()
+            assertTrue(queued.await().exceptionOrNull() is DesktopRpcFailure)
+            assertFalse(link.methods.contains("pane.send_key"))
+            assertFalse(link.closed)
+            client.request("runtime.snapshot", JSONObject())
+        } finally { release.countDown(); client.close() }
     }
 
     @Test fun negotiatedWheelReachesTheTransportAndRequestsTheControlledViewport() = runBlocking {
@@ -127,14 +380,116 @@ class DesktopRecoveryTest {
         } finally { client.close() }
     }
 
-    private suspend fun TestScope.awaitState(condition: () -> Boolean) {
-        repeat(200) {
+    private suspend fun TestScope.awaitState(attempts: Int = 200, stage: String = "expected state", condition: () -> Boolean) {
+        repeat(attempts) {
             shadowOf(Looper.getMainLooper()).idle()
             runCurrent()
             if (condition()) return
             withContext(Dispatchers.IO) { delay(5) }
         }
-        fail("repository did not reach expected state")
+        fail("repository did not reach $stage")
+    }
+
+    @Test fun openingHomeLoadsSavedComputerWithoutClickingItsRowOrSendingInput() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val profile = RelayProfile("wss://example.com", "pc", "a".repeat(43), "PC")
+        val links = java.util.concurrent.CopyOnWriteArrayList<Link>()
+        val repository = SessionRepository(ApplicationProvider.getApplicationContext(), loadSavedRelays = { listOf(profile) }) {
+            Link().also(links::add)
+        }
+        try {
+            repository.foregroundChanged(true)
+            awaitState { repository.relays.value.size == 1 }
+            awaitState { repository.desktops.value.singleOrNull()?.status == "ready" }
+            assertEquals("Shell", repository.desktops.value.single().panes.single().title)
+            repository.foregroundChanged(false)
+            repository.foregroundChanged(true)
+            shadowOf(Looper.getMainLooper()).idle(); runCurrent()
+            assertEquals("Returning to home must reuse the live subscription", 1, links.size)
+            assertTrue(links.single().methods.none { it in setOf("pane.prompt", "pane.send_key", "tab.new") })
+            repository.closeDesktop(repository.desktops.value.single().id)
+            repository.foregroundChanged(false)
+            repository.foregroundChanged(true)
+            shadowOf(Looper.getMainLooper()).idle(); runCurrent()
+            assertTrue("An explicitly closed computer must not reopen on resume", repository.desktops.value.isEmpty())
+        } finally { repository.foregroundChanged(false); repository.closeAll(); Dispatchers.resetMain() }
+    }
+
+    @Test fun backgroundRetryNeverLaunchesFreshServiceAfterServiceOwnerIsGone() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val app = ApplicationProvider.getApplicationContext<io.github.kuddev.pebrel.mobile.PebrelApplication>()
+        val links = mutableListOf<Link>()
+        val repository = SessionRepository(app) { Link().also(links::add) }
+        try {
+            repository.foregroundChanged(true)
+            repository.connectRelay(RelayProfile("wss://example.com", "pc", "a".repeat(43), "PC"))
+            awaitState { repository.desktops.value.singleOrNull()?.status == "ready" }
+            repository.foregroundChanged(false)
+            repository.backgroundActive.value = false
+            while (shadowOf(app).nextStartedService != null) { }
+            links.first().lost(java.io.IOException("owner was reclaimed"))
+            awaitState { repository.desktops.value.single().status == "disconnected" }
+            advanceTimeBy(501); runCurrent()
+            awaitState { links.size == 2 }
+            assertNull("Only Android may restart the sticky FGS while the app is hidden", shadowOf(app).nextStartedService)
+        } finally { repository.foregroundChanged(false); repository.closeAll(); Dispatchers.resetMain() }
+    }
+
+    @Test fun slowPairingLoadAfterHomeCannotStartANewBackgroundConnection() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val loaded = java.util.concurrent.CountDownLatch(1)
+        val profile = RelayProfile("wss://example.com", "pc", "a".repeat(43), "PC")
+        val repository = SessionRepository(ApplicationProvider.getApplicationContext(), loadSavedRelays = {
+            check(loaded.await(5, java.util.concurrent.TimeUnit.SECONDS)); listOf(profile)
+        }) { Link() }
+        try {
+            repository.foregroundChanged(true)
+            repository.foregroundChanged(false)
+            loaded.countDown()
+            awaitState { repository.savedRelaysLoaded.value }
+            assertTrue("A hidden Activity cannot launch a fresh foreground service", repository.desktops.value.isEmpty())
+            repository.foregroundChanged(true)
+            awaitState { repository.desktops.value.singleOrNull()?.status == "ready" }
+        } finally { loaded.countDown(); repository.foregroundChanged(false); repository.closeAll(); Dispatchers.resetMain() }
+    }
+
+    @Test fun slowTailnetRouteTimesOutAndFallsBackInsteadOfStayingConnecting() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        fun route(mode: String) = RelayProfile(if (mode == "lan") "wss://100.64.0.1:4000" else "wss://relay.example.com",
+            mode, "a".repeat(43), "PC", "sha256/${"a".repeat(43)}=", mode,
+            SecureRelayProfile("b".repeat(43), "grant-$mode", "c".repeat(43), false))
+        val profile = RelayProfile.latestByComputer(listOf(route("lan"), route("relay"))).single()
+        val modes = java.util.concurrent.CopyOnWriteArrayList<String>()
+        val repository = SessionRepository(ApplicationProvider.getApplicationContext(), loadSavedRelays = { listOf(profile) }) {
+            modes += it.mode
+            Link(stallOpen = it.mode == "lan")
+        }
+        try {
+            repository.foregroundChanged(true)
+            awaitState(1500) { repository.desktops.value.singleOrNull()?.status == "ready" }
+            assertEquals(listOf("lan", "relay"), modes)
+            assertEquals("Relay", repository.desktops.value.single().transport)
+        } finally { repository.foregroundChanged(false); repository.closeAll(); Dispatchers.resetMain() }
+    }
+
+    @Test fun tailnetBecomingReadyRetriesSavedComputerWithoutWaitingForBackgroundBackoff() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val links = mutableListOf<Link>()
+        val profile = RelayProfile("wss://100.64.0.1", "pc", "a".repeat(43), "PC")
+        var networkReady = false
+        val repository = SessionRepository(ApplicationProvider.getApplicationContext(), loadSavedRelays = { listOf(profile) }) {
+            Link(failure = if (networkReady) null else DesktopFailureKind.NETWORK).also(links::add)
+        }
+        try {
+            repository.foregroundChanged(true)
+            awaitState { repository.desktops.value.singleOrNull()?.status == "disconnected" }
+            networkReady = true
+            repository.tailnetReady()
+            advanceTimeBy(2); runCurrent()
+            awaitState { repository.desktops.value.single().status == "ready" }
+            assertEquals(2, links.size)
+            assertTrue(links.first().closed)
+        } finally { repository.foregroundChanged(false); repository.closeAll(); Dispatchers.resetMain() }
     }
 
     @Test fun pairedLanAndRelaySurviveReconnectAndFallbackKeepsTheWorkspace() = runTest {
@@ -181,7 +536,7 @@ class DesktopRecoveryTest {
         } finally { repository.foregroundChanged(false); repository.closeAll(); Dispatchers.resetMain() }
     }
 
-    @Test fun foregroundRecoveryKeepsComputerPaneAndDraftAndDoesNotReplayInput() = runTest {
+    @Test fun backgroundRecoveryKeepsComputerPaneServiceAndDraftAndDoesNotReplayInput() = runTest {
         Dispatchers.setMain(StandardTestDispatcher(testScheduler))
         val links = mutableListOf<Link>()
         val repository = SessionRepository(ApplicationProvider.getApplicationContext()) { Link().also(links::add) }
@@ -195,12 +550,9 @@ class DesktopRecoveryTest {
             repository.foregroundChanged(false)
             links.first().lost(java.io.IOException("network gone"))
             awaitState { repository.desktops.value.single().status == "disconnected" }
-            advanceTimeBy(60_000); runCurrent()
-            assertEquals(1, links.size)
+            assertTrue(repository.desktops.value.single().keepsSessionService())
             assertEquals(first.panes, repository.desktops.value.single().panes)
-
-            repository.foregroundChanged(true)
-            advanceTimeBy(1); runCurrent()
+            advanceTimeBy(501); runCurrent()
             awaitState { repository.desktops.value.single().status == "ready" && links.size == 2 }
             val recovered = repository.desktops.value.single()
             assertEquals(id, recovered.id)
@@ -236,8 +588,8 @@ class DesktopRecoveryTest {
             assertTrue(links.all { link -> link.methods.none { it in setOf("pane.prompt", "pane.send_key") } })
             repository.foregroundChanged(false)
             repository.networkChanged()
-            advanceTimeBy(60_000); runCurrent()
-            assertEquals(2, links.size)
+            advanceTimeBy(1); runCurrent()
+            awaitState { links.size == 3 && repository.desktops.value.single().status == "ready" }
         } finally { repository.foregroundChanged(false); repository.closeAll(); Dispatchers.resetMain() }
     }
 
@@ -257,7 +609,48 @@ class DesktopRecoveryTest {
             advanceTimeBy(60_000); runCurrent()
             assertEquals(1, links.size)
             assertEquals(DesktopFailureKind.CERTIFICATE_CHANGED, repository.desktops.value.single().failure)
+            assertFalse(repository.desktops.value.single().keepsSessionService())
         } finally { repository.foregroundChanged(false); repository.closeAll(); Dispatchers.resetMain() }
+    }
+
+    @Test fun piCompletionAfterBackgroundRecoveryNotifiesOnceAndHonorsDesktopMute() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val context = ApplicationProvider.getApplicationContext<android.content.Context>()
+        val notifications = context.getSystemService(android.app.NotificationManager::class.java)
+        notifications.cancelAll()
+        val links = mutableListOf<Link>()
+        val repository = SessionRepository(context) { Link().also(links::add) }
+        fun snapshot(sequence: Int, state: String, enabled: Boolean = true) = JSONObject("""{
+            "event":"runtime.snapshot","data":{"process_id":11,"mobile_policy":{"notifications":$enabled},
+            "windows":[{"id":1,"tabs":[{"label":"Pi work","panes":[{"id":2,"title":"Pi",
+            "task_state":"$state","state_change_seq":$sequence,
+            "agent":{"kind":"pi","display_name":"Pi","session_id":"native"}}]}]}]}}
+        """)
+        try {
+            repository.foregroundChanged(true)
+            repository.connectRelay(RelayProfile("wss://example.com", "pc", "a".repeat(43), "PC"))
+            awaitState { repository.desktops.value.singleOrNull()?.status == "ready" }
+            links.first().receive(snapshot(1, "running"))
+            awaitState { repository.desktops.value.single().panes.single().state == "running" }
+            repository.foregroundChanged(false)
+            links.first().lost(java.io.IOException("VPN changed"))
+            awaitState { repository.desktops.value.single().status == "disconnected" }
+            assertTrue(repository.desktops.value.single().keepsSessionService())
+            advanceTimeBy(501); runCurrent()
+            awaitState { links.size == 2 && repository.desktops.value.single().status == "ready" }
+            links.last().receive(snapshot(2, "finished"))
+            awaitState { notifications.activeNotifications.any { it.id == 2 } }
+            val notice = notifications.activeNotifications.single { it.id == 2 }
+            assertEquals("tasks", notice.notification.channelId)
+            assertNotNull(notice.notification.contentIntent)
+            notifications.cancelAll()
+            links.last().receive(snapshot(2, "finished"))
+            shadowOf(Looper.getMainLooper()).idle()
+            assertTrue(notifications.activeNotifications.isEmpty())
+            links.last().receive(snapshot(3, "finished", false))
+            shadowOf(Looper.getMainLooper()).idle()
+            assertTrue(notifications.activeNotifications.isEmpty())
+        } finally { repository.closeAll(); notifications.cancelAll(); Dispatchers.resetMain() }
     }
 
     @Test fun scanningTheSameComputerAgainReusesItsWorkspaceAndSavedRecord() = runTest {

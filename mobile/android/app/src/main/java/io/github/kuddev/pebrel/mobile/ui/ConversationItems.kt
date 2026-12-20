@@ -23,19 +23,28 @@ internal sealed interface ChatItem {
     val key: String
 
     data class User(override val key: String, val source: String, val document: ChatDocument,
-                    val truncated: Boolean) : ChatItem
+                    val truncated: Boolean, val rawSource: String? = null) : ChatItem
 
     data class Assistant(override val key: String, val source: String, val document: ChatDocument,
-                         val truncated: Boolean, val startsTurn: Boolean) : ChatItem
+                         val truncated: Boolean, val startsTurn: Boolean, val finalSource: String? = null) : ChatItem
+
+    data class Thinking(override val key: String, val source: String, val truncated: Boolean) : ChatItem
 
     data class Tool(override val key: String, val kind: ToolKind, val name: String?, val summary: String,
                     val input: String, val output: String?, val state: ToolState, val truncated: Boolean) : ChatItem
 
     /** What one turn changed, after its last tool call. */
-    data class Changes(override val key: String, val files: List<String>) : ChatItem
+    data class Changes(override val key: String, val edits: Map<String, List<RecordedFileEdit>>,
+                       val incomplete: Boolean) : ChatItem {
+        val files: List<String> = edits.keys.toList()
+    }
 
     /** A structured question shown natively. Answers stay with the desktop's prompt projection. */
-    data class Question(override val key: String, val questions: List<AskedQuestion>, val answered: Boolean) : ChatItem
+    data class Question(override val key: String, val questions: List<AskedQuestion>, val answered: Boolean,
+                        val result: String? = null, val async: Boolean = false) : ChatItem
+
+    data class Tools(override val key: String, val tools: List<Tool>) : ChatItem
+    data class Process(override val key: String, val items: List<ChatItem>, val answerKeys: Set<String>) : ChatItem
 }
 
 /** Rebuilds the timeline, parsing only messages whose text changed since [previous]. */
@@ -43,7 +52,8 @@ internal class ConversationTimelineBuilder(private val style: ChatMarkdownStyle)
     private var documents: Map<String, Pair<String, ChatDocument>> = emptyMap()
 
     @Synchronized
-    fun build(messages: List<ConversationMessage>, state: String): List<ChatItem> {
+    fun build(messages: List<ConversationMessage>, state: String, omitBlankRows: Boolean = false, kind: String = "",
+              historyIncomplete: Boolean = false): List<ChatItem> {
         val parsed = HashMap<String, Pair<String, ChatDocument>>(messages.size)
         fun document(message: ConversationMessage): ChatDocument {
             val cached = documents[message.id]?.takeIf { it.first == message.text }?.second
@@ -52,44 +62,98 @@ internal class ConversationTimelineBuilder(private val style: ChatMarkdownStyle)
             return result
         }
         var previousRole: String? = null
-        val items = messages.map { message ->
+        val items = messages.mapNotNull { original ->
+            val message = displayConversationMessage(original, kind)
+            if (omitBlankRows && message.role in setOf("assistant", "thinking") && message.text.isBlank()) {
+                return@mapNotNull null
+            }
             val item = when (message.role) {
-                "user" -> ChatItem.User(message.id, message.text, document(message), message.truncated)
+                "user" -> ChatItem.User(message.id, message.text, document(message), message.truncated,
+                    original.text.takeIf { it != message.text })
+                "thinking" -> ChatItem.Thinking(message.id, message.text, message.truncated)
                 "assistant" -> ChatItem.Assistant(message.id, message.text, document(message), message.truncated,
-                    startsTurn = previousRole != "assistant" && previousRole != "tool")
-                else -> toolItem(message, state)
+                    startsTurn = previousRole != "assistant" && previousRole != "tool",
+                    finalSource = message.source?.takeIf { message.finalReply })
+                else -> if (kind == "codex") codexQuestion(message) ?: toolItem(message, state) else toolItem(message, state)
             }
             previousRole = message.role
             item
         }
         documents = parsed
-        return withChanges(items.distinctBy { it.key })
+        val rows = if (kind == "codex") items.filterIndexed { index, row ->
+            val question = items.getOrNull(index - 1) as? ChatItem.Question
+            row !is ChatItem.Assistant || question?.async != true || row.source.trim() != question.questions.joinToString("\n\n") { q ->
+                q.question + q.options.joinToString("") { "\n- ${it.label}" }
+            }
+        } else items
+        return withChanges(rows.distinctBy { it.key }, historyIncomplete,
+            includeTail = state in setOf("finished", "failed", "idle"))
     }
 }
 
-/** Closes each turn with the files it edited; a turn ends at the next person's message or at the last item. */
-internal fun withChanges(items: List<ChatItem>): List<ChatItem> {
+/** A change card records completed file operations from a settled turn. */
+internal fun withChanges(items: List<ChatItem>, historyIncomplete: Boolean = false, includeTail: Boolean = true): List<ChatItem> {
     val result = ArrayList<ChatItem>(items.size + 4)
-    val files = LinkedHashSet<String>()
-    fun close(key: String) {
-        if (files.isNotEmpty()) result.add(ChatItem.Changes("changes:$key", files.toList()))
-        files.clear()
+    val edits = linkedMapOf<String, MutableList<RecordedFileEdit>>()
+    var user: String? = null
+    var firstEdit: String? = null
+    var incomplete = historyIncomplete && items.firstOrNull() !is ChatItem.User
+    fun close() {
+        if (edits.isNotEmpty()) {
+            val key = user?.let { "turn:$it" } ?: "partial:$firstEdit"
+            result += ChatItem.Changes("changes:$key", edits.mapValues { (_, value) -> value.toList() }, incomplete)
+        }
+        edits.clear()
+        firstEdit = null
+        incomplete = false
     }
     for (item in items) {
-        if (item is ChatItem.User) close(item.key)
+        if (item is ChatItem.User && item.rawSource == null) {
+            close()
+            user = item.key
+        }
         result.add(item)
-        if (item is ChatItem.Tool && item.kind == ToolKind.Edit) {
-            files += item.summary.split(", ").map(String::trim).filter(String::isNotEmpty)
+        if (item is ChatItem.Tool) {
+            if (item.kind == ToolKind.Edit) {
+                val recorded = recordedFileEdits(item, normalized(item.name))
+                if (recorded.isEmpty()) incomplete = true
+                else {
+                    if (firstEdit == null) firstEdit = item.key
+                    for (edit in recorded) edits.getOrPut(edit.path) { mutableListOf() }.add(edit)
+                }
+            } else if (item.kind in setOf(ToolKind.Shell, ToolKind.Other, ToolKind.Task)) {
+                incomplete = true
+            }
         }
     }
-    close("tail")
+    if (includeTail && (items.lastOrNull() as? ChatItem.Question)?.answered != false) close()
     return result
+}
+
+internal fun codexQuestion(message: ConversationMessage): ChatItem.Question? {
+    if (message.role != "tool" || message.name != "request_user_input_async" || message.truncated || message.error) return null
+    val questions = runCatching {
+        val rows = JSONObject(message.text).getJSONArray("questions")
+        require(rows.length() in 1..20)
+        List(rows.length()) { i ->
+            val row = rows.getJSONObject(i)
+            val title = (row.get("title") as String).trim()
+            require(title.isNotEmpty())
+            val choices = if (row.has("options")) row.getJSONArray("options") else JSONArray()
+            require(choices.length() <= 50)
+            AskedQuestion("", title, List(choices.length()) { n ->
+                AskedOption((choices.get(n) as String).also { require(it.isNotBlank()) }, "")
+            }, false)
+        }
+    }.getOrNull() ?: return null
+    // The tool receipt confirms publication. Only the desktop TUI knows whether an answer is still accepted.
+    return ChatItem.Question(message.id, questions, answered = false, async = true)
 }
 
 internal fun toolItem(message: ConversationMessage, conversationState: String): ChatItem {
     val kind = toolKind(message.name)
     if (kind == ToolKind.Question) {
-        askedQuestions(message.text)?.let { return ChatItem.Question(message.id, it, message.complete) }
+        askedQuestions(message.text)?.let { return ChatItem.Question(message.id, it, message.complete, message.detail) }
     }
     val state = when {
         message.error -> ToolState.Failed
@@ -102,18 +166,18 @@ internal fun toolItem(message: ConversationMessage, conversationState: String): 
         message.detail, state, message.truncated)
 }
 
-private fun normalized(name: String?): String = name.orEmpty().substringAfterLast("__").lowercase().filter(Char::isLetterOrDigit)
+private fun normalized(name: String?): String = name.orEmpty().substringAfterLast("__").substringAfterLast('.').lowercase().filter(Char::isLetterOrDigit)
 
 /** Claude Code and Codex name the same capabilities differently; MCP tools keep their own names. */
 internal fun toolKind(name: String?): ToolKind = when (normalized(name)) {
-    "bash", "shell", "localshell", "execcommand", "exec", "runcommand", "terminal", "writestdin", "bashoutput", "killshell" -> ToolKind.Shell
+    "bash", "powershell", "shell", "localshell", "execcommand", "exec", "runcommand", "terminal", "writestdin", "bashoutput", "killshell" -> ToolKind.Shell
     "read", "readfile", "view", "notebookread", "readmanyfiles" -> ToolKind.Read
     "edit", "multiedit", "write", "writefile", "notebookedit", "applypatch", "strreplacebasededittool", "createfile" -> ToolKind.Edit
     "grep", "glob", "search", "find", "ls", "listdir", "listfiles", "codebasesearch", "filesearch" -> ToolKind.Search
     "webfetch", "websearch", "fetch", "browse", "websearchpreview" -> ToolKind.Web
     "task", "agent", "subagent", "spawnagent" -> ToolKind.Task
-    "todowrite", "todoread", "updateplan" -> ToolKind.Todo
-    "askuserquestion" -> ToolKind.Question
+    "todo", "todowrite", "todoread", "updateplan", "taskcreate", "taskupdate", "tasklist", "taskget" -> ToolKind.Todo
+    "askuserquestion", "requestuserinput" -> ToolKind.Question
     else -> ToolKind.Other
 }
 

@@ -71,6 +71,12 @@ assets/windows/conhost/
 /tmp-*
 /tmp_*
 
+# Local phone diagnostics and historical troubleshooting archives.
+/maintenance-archive/
+
+# Local planning, raw test/build evidence, source snapshots and APK copies.
+/.planning/
+
 __pycache__/
 *.pyc
 *.pyo

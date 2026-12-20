@@ -1,0 +1,23 @@
+<resources>
+    <string name="codex_questions">Codex 提问记录</string>
+    <string name="codex_check_terminal">去终端查看 · Shift + ←</string>
+    <string name="transfer_title">收发文件</string>
+    <string name="transfer_limit">单个文件最大 10 MiB</string>
+    <string name="transfer_invalid">文件类型或名称不支持</string>
+    <string name="transfer_changed">文件已变更，请刷新列表。</string>
+    <string name="transfer_update">请更新 Pi 阅读扩展并重启 Pi。</string>
+    <string name="transfer_unavailable">传输失败，请检查 Pi 连接和文件权限。</string>
+    <string name="transfer_full">已上传，草稿空间不足。</string>
+    <string name="transfer_interrupted">上传中断。连接恢复后可手动重试。</string>
+    <string name="transfer_denied">无法访问所选文件，请重新选择。</string>
+    <string name="transfer_detached">电脑已收到文件。会话尚未确认，请复制下方路径。</string>
+    <string name="transfer_retry">重试上传（已确认 %1$d KiB）</string>
+    <string name="transfer_added">已上传，电脑路径已加入草稿。</string>
+    <string name="transfer_saved">已保存文件</string>
+    <string name="transfer_started">已在新标签页请求启动 Pi</string>
+    <string name="transfer_start">在新标签页启动 Pi</string>
+    <string name="transfer_upload">上传图片或文件</string>
+    <string name="transfer_outbox">电脑发件箱</string>
+    <string name="transfer_empty">暂无可下载文件</string>
+    <string name="transfer_download">下载</string>
+</resources>

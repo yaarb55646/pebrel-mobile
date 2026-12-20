@@ -1,0 +1,10 @@
+<resources>
+    <string name="reader_history_loading">Loading earlier messages…</string>
+    <string name="reader_history_empty">Passed internal records. Tap to continue to earlier messages.</string>
+    <string name="reader_history_stalled">History did not advance. Refresh the connection and try again.</string>
+    <string name="reader_history_window">Browsing earlier history · Return to latest to see new messages</string>
+    <string name="reader_running_supplement">Send a follow-up through the current terminal; the Agent controls when it is handled.</string>
+    <string name="reader_supplement_multiline">While working, this desktop supports single-line follow-ups here. Keep the draft or use the remote terminal for multiple lines.</string>
+    <string name="reader_terminal_delivered">Submitted to the current terminal</string>
+    <string name="reader_identity_pending">The Agent has not reported a readable session yet. Keep this terminal open, or start a new tab on the computer if session recovery failed.</string>
+</resources>

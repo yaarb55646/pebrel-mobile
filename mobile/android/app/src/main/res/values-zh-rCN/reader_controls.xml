@@ -1,0 +1,23 @@
+<resources>
+    <string name="reader_search">搜索会话</string>
+    <string name="reader_search_input">搜索已加载消息</string>
+    <string name="reader_search_scope">仅搜索和分享已加载片段。如需更早内容，请先在会话中加载历史消息。</string>
+    <string name="reader_search_all">全部</string>
+    <string name="reader_search_questions">问题</string>
+    <string name="reader_search_errors">错误</string>
+    <string name="reader_search_changes">改动</string>
+    <string name="reader_search_empty">已加载消息中没有匹配结果</string>
+    <string name="reader_search_truncated">此片段已被截断。</string>
+    <string name="reader_share_excerpt">分享片段</string>
+    <string name="reader_controls">会话操作</string>
+    <string name="reader_controls_questions">问卷与审批</string>
+    <string name="reader_controls_messages">消息与队列</string>
+    <string name="reader_controls_advanced">高级控制</string>
+    <string name="reader_controls_question_help">通过当前 Agent 的终端作答。打开或关闭此面板不会提交答案，也不会取消问卷。</string>
+    <string name="reader_controls_message_help">在当前 Agent 的终端发送消息或编辑队列。投递时机及停止后的行为以该 Agent 为准。</string>
+    <string name="reader_controls_advanced_help">通过当前 Agent 的命令菜单操作模型、权限、skills、用量和会话。可用项目以该 Agent 实际提供的菜单为准。</string>
+    <string name="reader_controls_replaced">连接或 Agent 会话已变化。请关闭面板并刷新会话。</string>
+    <string name="reader_changes_preview">改动预览</string>
+    <string name="reader_preview_scope">当前工作区的改动，可能包含其他会话的修改。此处仅供预览。</string>
+    <string name="reader_search_missing">这条消息已不在加载范围内，请重新搜索。</string>
+</resources>

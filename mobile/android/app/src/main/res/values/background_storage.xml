@@ -1,4 +1,9 @@
 <resources>
+    <string name="background_tailnet_active">Keeping Tailscale running in the background</string>
+    <string name="background_battery_exempt">Android battery optimization is disabled for Pebrel.</string>
+    <string name="background_battery_restricted">Android battery optimization may delay connections and task notifications while the phone sleeps.</string>
+    <string name="background_battery_settings">Open battery optimization settings</string>
+    <string name="background_oem_help">For timely notifications, allow Pebrel to run in the background in your phone settings. Some phones also require auto-start or high background power use. Force-stopping the app prevents delivery until you reopen it.</string>
     <plurals name="background_live_sessions">
         <item quantity="one">%1$d live session</item>
         <item quantity="other">%1$d live sessions</item>

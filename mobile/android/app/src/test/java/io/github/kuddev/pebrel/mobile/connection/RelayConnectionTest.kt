@@ -18,6 +18,37 @@ import java.util.concurrent.atomic.AtomicInteger
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [28])
 class RelayConnectionTest {
+    @Test fun silentRuntimeIsDisconnectedEvenWhenTransportNeverReportsFailure() = runBlocking {
+        val requests = java.util.concurrent.CopyOnWriteArrayList<String>()
+        val disconnected = CompletableDeferred<DesktopFailureKind>()
+        val transportClosed = CompletableDeferred<Unit>()
+        val transport = object : DesktopTransport {
+            lateinit var receive: (JSONObject) -> Unit
+            override suspend fun open(allowInput: Boolean, receive: (JSONObject) -> Unit, disconnected: (Throwable?) -> Unit) {
+                this.receive = receive
+                receive(JSONObject("""{"type":"mobile.ready","protocol":"pebrel.mobile.relay","version":1}"""))
+            }
+            override fun send(frame: JSONObject) {
+                val method = frame.getString("method")
+                requests += method
+                if (method == "runtime.describe") return // Silent authenticated desktop, no EOF callback.
+                receive(JSONObject().put("id", frame.getString("id")).put("ok", true).put("result", JSONObject()))
+                if (method == "events.subscribe") receive(JSONObject("""{"event":"runtime.snapshot","data":{"process_id":1,"windows":[]}}"""))
+            }
+            override fun close() { transportClosed.complete(Unit) }
+        }
+        val client = DesktopRuntimeClient(transport, {}, { disconnected.complete(it) })
+        try {
+            client.connect(false)
+            // The inactivity guard reads Android's monotonic clock, which Robolectric
+            // does not advance with real coroutine delays.
+            org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofSeconds(60))
+            assertEquals(DesktopFailureKind.TIMEOUT, withTimeout(75_000) { disconnected.await() })
+            withTimeout(2_000) { transportClosed.await() }
+            assertEquals(listOf("events.subscribe", "runtime.describe"), requests)
+        } finally { client.close() }
+    }
+
     @Test fun remoteDiscoveryKeepsStableTargetsAndSelectsTheHostCommandSyntax() {
         val inventory = RemoteSessions.parse("\u001eos\nDarwin\n\u001etmux\n${'$'}7\tWork\t1\t100:200\n" +
             "\u001ewindows\n${'$'}7\t@9\t0\tEditor\n\u001eherdr\n\u001eend\n")

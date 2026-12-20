@@ -40,8 +40,11 @@ import java.text.DateFormat
 import java.util.Date
 
 @Composable
-fun GitScreen(target: DesktopGitTarget, repository: SessionRepository, onBack: () -> Unit) {
-    val controller = remember(target) { repository.desktopGit(target) }
+fun GitScreen(target: DesktopGitTarget, repository: SessionRepository, onBack: () -> Unit, previewOnly: Boolean = false) {
+    val previewScope = rememberCoroutineScope()
+    val controller = remember(target, previewOnly) {
+        repository.desktopGit(target, if (previewOnly) previewScope else null)
+    }
     val state by controller.state.collectAsStateWithLifecycle()
     val desktops by repository.desktops.collectAsStateWithLifecycle()
     val drafts by repository.drafts.collectAsStateWithLifecycle()
@@ -55,15 +58,15 @@ fun GitScreen(target: DesktopGitTarget, repository: SessionRepository, onBack: (
     }
     LaunchedEffect(controller) { controller.refresh() }
     GitScreenContent(target, desktop?.host?.name.orEmpty(), state, unavailable, desktop?.allowInput == true,
-        drafts[target.draftKey].orEmpty(), { repository.setDraft(target.draftKey, it) }, controller, onBack)
+        drafts[target.draftKey].orEmpty(), { repository.setDraft(target.draftKey, it) }, controller, onBack, previewOnly)
 }
 
 @Composable
 internal fun GitScreenContent(target: DesktopGitTarget, desktopName: String, state: GitViewState,
                               unavailable: String?, allowInput: Boolean, draft: String,
-                              onDraft: (String) -> Unit, controller: DesktopGit, onBack: () -> Unit) {
+                              onDraft: (String) -> Unit, controller: DesktopGit, onBack: () -> Unit, previewOnly: Boolean = false) {
     val canRead = unavailable == null && !state.busy
-    val canWrite = canRead && allowInput && !state.needsRefresh
+    val canWrite = canRead && allowInput && !previewOnly && !state.needsRefresh
     var history by rememberSaveable(target) { mutableStateOf(false) }
     var details by remember(target) { mutableStateOf(false) }
     var collapsed by rememberSaveable(target, state.snapshot?.root) { mutableStateOf(emptyList<String>()) }
@@ -80,7 +83,7 @@ internal fun GitScreenContent(target: DesktopGitTarget, desktopName: String, sta
             onRefresh = {
                 state.diff?.let(controller::openDiff) ?: if (history) controller.history() else controller.refresh()
             }, canRefresh = canRead, onDetails = { details = true })
-        if (diff == null) {
+        if (diff == null && !previewOnly) {
             TabRow(selectedTabIndex = if (history) 1 else 0,
                 containerColor = MaterialTheme.colorScheme.surface,
                 contentColor = MaterialTheme.colorScheme.onSurface,
@@ -97,14 +100,15 @@ internal fun GitScreenContent(target: DesktopGitTarget, desktopName: String, sta
         }
         if (state.busy) LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp)) else Spacer(Modifier.height(2.dp))
         if (diff == null) state.snapshot?.let { GitBranchSummary(it) }
-        GitFeedback(state, unavailable, !allowInput)
+        if (previewOnly) HelperText(stringResource(R.string.reader_preview_scope), Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
+        GitFeedback(state, unavailable, !allowInput && !previewOnly)
         if (diff != null) {
-            GitDiffContent(diff, state, canWrite, controller)
-        } else if (history) {
+            GitDiffContent(diff, state, canWrite, controller, previewOnly)
+        } else if (history && !previewOnly) {
             GitHistoryContent(state, controller, unavailable == null, historyScroll)
         } else {
             GitChangesContent(state.snapshot, state.busy, canRead, canWrite, draft, onDraft, controller,
-                changesScroll, collapsed, { key -> collapsed = if (key in collapsed) collapsed - key else collapsed + key })
+                changesScroll, collapsed, { key -> collapsed = if (key in collapsed) collapsed - key else collapsed + key }, previewOnly)
         }
     }
     if (details) AlertDialog(onDismissRequest = { details = false },
@@ -193,7 +197,7 @@ private fun GitFeedback(state: GitViewState, unavailable: String?, readonly: Boo
 @Composable
 private fun GitChangesContent(snapshot: GitSnapshot?, busy: Boolean, canRead: Boolean, canWrite: Boolean, draft: String,
                               onDraft: (String) -> Unit, controller: DesktopGit, scroll: LazyListState,
-                              collapsed: List<String>, onFolder: (String) -> Unit) {
+                              collapsed: List<String>, onFolder: (String) -> Unit, previewOnly: Boolean = false) {
     val staged = snapshot?.entries.orEmpty().filter(GitEntry::staged)
     val unstaged = snapshot?.entries.orEmpty().filter(GitEntry::unstaged)
     val tooLong = draft.toByteArray(Charsets.UTF_8).size > 16 * 1024
@@ -204,7 +208,7 @@ private fun GitChangesContent(snapshot: GitSnapshot?, busy: Boolean, canRead: Bo
         Triple("index:", R.string.git_section_staged, staged),
     )
     Column(Modifier.fillMaxSize()) {
-        if (snapshot != null) {
+        if (snapshot != null && !previewOnly) {
             Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 GitBulkButton(R.drawable.ic_plus, stringResource(R.string.git_stage_all), canWrite && unstaged.isNotEmpty(), Modifier.weight(1f)) {
@@ -248,12 +252,12 @@ private fun GitChangesContent(snapshot: GitSnapshot?, busy: Boolean, canRead: Bo
                         GitTreeItem(row, index, key in collapsed, canRead, canWrite,
                             onFolder = { onFolder(key) },
                             onDiff = { controller.openDiff(GitDiffSelection(row.path, index)) },
-                            onStage = { controller.mutate(if (index) GitAction.Unstage else GitAction.Stage, path = row.path) })
+                            onStage = { controller.mutate(if (index) GitAction.Unstage else GitAction.Stage, path = row.path) }, previewOnly = previewOnly)
                     }
                 }
             }
         }
-        if (snapshot != null) GitCommitBar(draft, onDraft, !busy, tooLong, staged.size,
+        if (snapshot != null && !previewOnly) GitCommitBar(draft, onDraft, !busy, tooLong, staged.size,
             canWrite && staged.isNotEmpty() && snapshot.entries.none { it.conflict } && draft.isNotBlank() && !tooLong) {
             controller.mutate(GitAction.Commit, message = draft)
         }
@@ -311,7 +315,7 @@ private fun GitCommitBar(draft: String, onDraft: (String) -> Unit, editable: Boo
 
 @Composable
 private fun GitTreeItem(row: GitTreeRow, staged: Boolean, collapsed: Boolean, enabled: Boolean, canWrite: Boolean,
-                        onFolder: () -> Unit, onDiff: () -> Unit, onStage: () -> Unit) {
+                        onFolder: () -> Unit, onDiff: () -> Unit, onStage: () -> Unit, previewOnly: Boolean = false) {
     val entry = row.entry
     val colors = MaterialTheme.colorScheme
     val folderState = stringResource(if (collapsed) R.string.git_folder_collapsed else R.string.git_folder_expanded)
@@ -337,7 +341,7 @@ private fun GitTreeItem(row: GitTreeRow, staged: Boolean, collapsed: Boolean, en
                 }
                 if (entry != null) Glyph(R.drawable.ic_chevron, Modifier.size(14.dp))
             }
-            if (entry != null) GlyphButton(if (staged) R.drawable.ic_git_unstage else R.drawable.ic_plus,
+            if (entry != null && !previewOnly) GlyphButton(if (staged) R.drawable.ic_git_unstage else R.drawable.ic_plus,
                 stringResource(if (staged) R.string.git_unstage_file else R.string.git_stage_file, row.path), onStage, canWrite)
         }
         HorizontalDivider(color = colors.outlineVariant.copy(alpha = .6f), thickness = 0.5.dp)
@@ -364,12 +368,12 @@ private fun GitHistoryContent(state: GitViewState, controller: DesktopGit, conne
 }
 
 @Composable
-private fun GitDiffContent(selection: GitDiffSelection, state: GitViewState, canWrite: Boolean, controller: DesktopGit) {
+private fun GitDiffContent(selection: GitDiffSelection, state: GitViewState, canWrite: Boolean, controller: DesktopGit, previewOnly: Boolean = false) {
     val entry = state.snapshot?.entries?.find { it.path == selection.path }
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
             Text(selection.path.ifEmpty { selection.commit.take(12) }, Modifier.weight(1f), fontFamily = LocalTerminalFont.current, fontSize = 13.sp)
-            if (selection.commit.isEmpty() && entry != null) TextButton({
+            if (selection.commit.isEmpty() && entry != null && !previewOnly) TextButton({
                 controller.mutate(if (selection.staged) GitAction.Unstage else GitAction.Stage, path = selection.path)
             }, enabled = canWrite) { Text(gitActionLabel(if (selection.staged) GitAction.Unstage else GitAction.Stage)) }
         }

@@ -24,6 +24,7 @@ fun SshConversationScreen(session: LocalSession, kind: String, repository: Sessi
         draftKey = session.id,
         notice = if (ready) null else R.string.reader_offline,
         attach = attachments,
+        onSessions = onSessions,
     )
     ConversationView(client, host, repository, onTerminal) { onImmersive ->
         TerminalHeader(session.title, session.source, session.status, onTerminal, onSessions,

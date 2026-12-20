@@ -4,6 +4,11 @@ Pebrel Android combines GPLv3-compatible components. The application is
 distributed under GPL version 3. Original component licenses and copyright
 notices remain applicable; inclusion does not relicense upstream sources.
 
+- Simple Icons OpenAI and Claude marks: CC0-1.0 collection, https://github.com/simple-icons/simple-icons.
+  OpenAI path from tag 14.15.0, blob ebbdab0ecf9c844b8c20d25e9115c06f9332d3c2;
+  Claude path blob 1beee8612185a8fb0a23bcfd8c3ce9b6d86785a8. Converted to Android vectors.
+  The marks identify CLI clients; trademark rights remain with their respective owners.
+
 - Third-party notice: Ghostty libghostty-vt, revision `28f9367bee11ad42f40f8aa589eb8c6db62d34be`,
   Upstream project: https://github.com/ghostty-org/ghostty, MIT. Built from verified public source
   with Zig 0.15.2; native dependency notices and build provenance are bundled

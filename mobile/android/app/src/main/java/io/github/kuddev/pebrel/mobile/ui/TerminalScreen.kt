@@ -19,6 +19,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
@@ -27,10 +28,12 @@ import io.github.kuddev.pebrel.mobile.R
 import io.github.kuddev.pebrel.mobile.connection.DesktopPane
 import io.github.kuddev.pebrel.mobile.connection.DesktopTab
 import io.github.kuddev.pebrel.mobile.connection.DesktopReconnect
+import io.github.kuddev.pebrel.mobile.connection.ReaderTerminalTarget
 import io.github.kuddev.pebrel.mobile.connection.SshFailureKind
 import io.github.kuddev.pebrel.mobile.connection.SshSessionMode
 import io.github.kuddev.pebrel.mobile.connection.RemoteAttachment
 import io.github.kuddev.pebrel.mobile.session.DesktopWorkspace
+import io.github.kuddev.pebrel.mobile.session.desktopOutputOwner
 import io.github.kuddev.pebrel.mobile.session.LocalSession
 import io.github.kuddev.pebrel.mobile.session.SessionRepository
 import kotlinx.coroutines.delay
@@ -107,35 +110,80 @@ fun LocalTerminalScreen(session: LocalSession, repository: SessionRepository, on
 
 @Composable
 fun DesktopTerminalScreen(desktop: DesktopWorkspace, pane: DesktopPane, repository: SessionRepository, onBack: () -> Unit, onSessions: () -> Unit,
-                          onGit: (() -> Unit)? = null, onConversation: (() -> Unit)? = null) {
+                          onGit: (() -> Unit)? = null, onConversation: (() -> Unit)? = null,
+                          readerTarget: ReaderTerminalTarget? = null,
+                          readerHeader: (@Composable (@Composable () -> Unit) -> Unit)? = null) {
     val output by repository.output.collectAsStateWithLifecycle()
     val prefs by repository.display.state.collectAsStateWithLifecycle()
     val lifecycle = LocalLifecycleOwner.current
     val identity = "${desktop.id}:${pane.window}:${pane.id}"
+    val observation = remember(readerTarget) { if (readerTarget != null) java.util.UUID.randomUUID().toString() else null }
+    val readOwner = desktopOutputOwner(desktop, pane, observation)
+    val visibleOutput = output.takeIf { it.target == identity && it.readOwner == readOwner }
     var direct by rememberSaveable(identity, prefs.directInput) { mutableStateOf(prefs.directInput) }
     var keyboardRequest by remember(identity) { mutableIntStateOf(0) }
     var focused by rememberSaveable(identity) { mutableStateOf(false) }
     var showPermission by remember(identity) { mutableStateOf(false) }
     var showDetails by remember(identity) { mutableStateOf(false) }
+    var showModeGuide by remember(readOwner) { mutableStateOf(false) }
     // TUI 边框和光标属于桌面网格；手机重排只作为用户主动选择的阅读模式。
     val wrapLines = prefs.desktopWrapLines
-    val enabled = desktop.allowInput && desktop.status == "ready"
+    val enabled = desktop.allowInput && desktop.status == "ready" &&
+        (readerTarget == null || readerTarget.canInput(desktop) && visibleOutput?.observation == observation)
     LaunchedEffect(enabled) { if (enabled) showPermission = false }
-    val input = remember(identity, enabled, desktop.connectionGeneration) { repository.desktopInput(desktop.id, pane) }
+    val input = remember(identity, enabled, desktop.connectionGeneration, desktop.runtimeProcess, readerTarget, observation) {
+        repository.desktopInput(desktop.id, pane, readerTarget, observation)
+    }
     DisposableEffect(input) { onDispose { input.close() } }
-    LaunchedEffect(identity, desktop.status, desktop.connectionGeneration) {
+    val appScroll = visibleOutput?.frame?.history?.applicationScroll == true
+    val mayScroll = visibleOutput?.frame?.history?.applicationScroll != false
+    var remoteScroll by remember(identity, desktop.runtimeProcess, desktop.connectionGeneration, enabled, mayScroll) {
+        mutableStateOf(false)
+    }
+    val wheel = remember(input, remoteScroll) {
+        if (remoteScroll) repository.desktopInput(desktop.id, pane, readerTarget, observation) else null
+    }
+    DisposableEffect(wheel) { onDispose { wheel?.close() } }
+    DisposableEffect(lifecycle, wheel) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_STOP) { wheel?.close(); remoteScroll = false }
+        }
+        lifecycle.lifecycle.addObserver(observer)
+        onDispose { lifecycle.lifecycle.removeObserver(observer) }
+    }
+    LaunchedEffect(identity, desktop.status, desktop.connectionGeneration, desktop.runtimeProcess) {
         if (desktop.status == "ready") lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
-            repository.watchDesktop(desktop.id, pane)
+            repository.watchDesktop(desktop.id, pane, observation)
         }
     }
     DisposableEffect(identity) { onDispose { repository.leaveDesktopPane() } }
-    DesktopTerminalTheme(if (output.target == identity) output.frame else null) {
+    var historyNoticeDismissed by remember(readOwner, visibleOutput?.historyFailed) { mutableStateOf(false) }
+    val retryHistory: () -> Unit = {
+        historyNoticeDismissed = false
+        repository.readDesktop(desktop.id, pane)
+    }
+    val changeScroll: (Boolean) -> Unit = { next ->
+        if (next != remoteScroll) { wheel?.close(); remoteScroll = next }
+    }
+    val scrollMenu: @Composable (() -> Unit) -> Unit = { dismiss ->
+        TerminalScrollMenuItems(remoteScroll, enabled && mayScroll && input.supportsScroll, appScroll,
+            visibleOutput?.frame?.history != null, changeScroll, dismiss,
+            visibleOutput?.historyFailed == true, retryHistory, { showModeGuide = true })
+    }
+    DesktopTerminalTheme(visibleOutput?.frame, usePhoneTheme = readerTarget != null) {
     Column(Modifier.fillMaxSize()) {
-    if (!focused) TerminalHeader(pane.displayTitle, desktop.host.name, desktop.status, onBack, onSessions,
+    if (!focused && readerTarget == null) TerminalHeader(pane.displayTitle, desktop.host.name, desktop.status, onBack, onSessions,
         onGit = onGit.takeIf { pane.sshDestination == null }, gitEnabled = desktop.status == "ready",
         onDetails = { showDetails = true }, onConversation = onConversation.takeIf { pane.agent != null },
-        wrapLines = wrapLines, onToggleWrap = { repository.display.update { it.copy(desktopWrapLines = !it.desktopWrapLines) } })
+        wrapLines = wrapLines, onToggleWrap = { repository.display.update { it.copy(desktopWrapLines = !it.desktopWrapLines) } },
+        extraMenuItems = scrollMenu)
+    if (readerTarget != null) readerHeader?.invoke { TerminalScrollMenuButton(menuItems = scrollMenu) }
     Column(Modifier.fillMaxSize()) {
+        if (desktop.status == "ready" && pane.agent?.kind in setOf("codex", "claude", "pi") &&
+            pane.agent?.session.isNullOrBlank()) Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            HelperText(stringResource(R.string.reader_identity_pending), Modifier.weight(1f).padding(horizontal = 12.dp))
+            TextButton({ repository.recheckDesktop(desktop.id) }) { Text(stringResource(R.string.chat_refresh)) }
+        }
         if (desktop.status != "ready") Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp),
             verticalAlignment = Alignment.CenterVertically) {
             val recovering = desktop.hasConnected && desktop.relayProfile != null && DesktopReconnect.retryable(desktop.failure)
@@ -150,21 +198,35 @@ fun DesktopTerminalScreen(desktop: DesktopWorkspace, pane: DesktopPane, reposito
             HelperText(stringResource(R.string.composer_pc_read_only_short), Modifier.weight(1f))
             TextButton({ showPermission = true }) { Text(stringResource(R.string.composer_pc_enable_input)) }
         }
-        DesktopOutputSurface(identity, if (output.target == identity) output.text else "", prefs.fontSize,
+        Box(Modifier.weight(1f).fillMaxWidth()) {
+        DesktopOutputSurface(readOwner, visibleOutput?.text.orEmpty(), prefs.fontSize,
             prefs.pinchZoom, { size -> repository.display.update { it.copy(fontSize = size) } },
-            Modifier.weight(1f).fillMaxWidth(), frame = if (output.target == identity) output.frame else null,
+            Modifier.fillMaxSize(), frame = visibleOutput?.frame,
             inputTarget = input.takeIf { enabled && direct }, keyboardRequest = keyboardRequest,
-            loading = output.loading, connected = desktop.status == "ready", wrapLines = wrapLines,
+            loading = visibleOutput?.loading ?: true, connected = desktop.status == "ready", wrapLines = wrapLines,
             zoomScale = prefs.desktopZoom, onZoomScale = { scale -> repository.display.update { it.copy(desktopZoom = scale) } },
-            pasteTarget = input.takeIf { enabled }, scrollTarget = input.takeIf { enabled },
-            onHistoryPage = { start -> repository.requestDesktopHistory(desktop.id, pane, start) })
-        if (output.loading && output.text.isBlank()) LinearProgressIndicator(Modifier.fillMaxWidth())
-        CommandComposer(identity, repository, enabled, direct, {
+            pasteTarget = input.takeIf { enabled }, scrollTarget = wheel.takeIf { enabled && remoteScroll },
+            remoteScrollEnabled = remoteScroll,
+            initialViewport = visibleOutput?.viewport,
+            onViewportChanged = { viewport -> repository.desktopViewport(desktop.id, pane, viewport, readOwner) },
+            onHistoryPage = { start -> repository.requestDesktopHistory(desktop.id, pane, start, readOwner) })
+        val overlayMenu = focused || readerTarget != null && readerHeader == null
+        TerminalHistoryFeedback(remoteScroll, visibleOutput?.historyLoading == true,
+            visibleOutput?.historyFailed == true && !historyNoticeDismissed,
+            { changeScroll(false) }, retryHistory, { historyNoticeDismissed = true },
+            Modifier.align(Alignment.TopEnd).fillMaxWidth().padding(end = if (overlayMenu) 48.dp else 0.dp))
+        if (overlayMenu) TerminalScrollMenuButton(Modifier.align(Alignment.TopEnd), scrollMenu)
+        }
+        if (output.loading && visibleOutput?.text.isNullOrBlank()) LinearProgressIndicator(Modifier.fillMaxWidth())
+        CommandComposer(if (readerTarget == null) identity else "$identity:reader-control:${readerTarget.session}", repository, enabled, direct, {
             direct = it
             if (it) keyboardRequest++
         }, { label ->
             if (TerminalShortcut.parse(label)?.send(input) != true) repository.error.value = "input_rejected"
-        }, onKeyboard = { keyboardRequest++ }, focused = focused, onToggleFocus = { focused = !focused },
+        }, onKeyboard = { keyboardRequest++ }, focused = focused,
+            onToggleFocus = if (readerTarget == null) ({ focused = !focused }) else null,
+            extraShortcuts = if (readerTarget != null) listOf("Shift+←", "Shift+→", "Tab", "↑", "↓", "←", "→", "Enter", "Esc") else emptyList(),
+            compactEditor = readerTarget != null,
             send = input::submit)
     }
     }
@@ -173,6 +235,7 @@ fun DesktopTerminalScreen(desktop: DesktopWorkspace, pane: DesktopPane, reposito
         text = { Text(stringResource(R.string.composer_pc_read_only)) },
         confirmButton = { TextButton({ showPermission = false }) { Text(stringResource(R.string.close)) } })
     if (showDetails) DesktopPaneDetails(desktop, pane, output.target == identity && output.frame != null) { showDetails = false }
+    if (showModeGuide) TerminalModeGuide(pane.agent?.kind, visibleOutput?.frame?.history?.applicationScroll) { showModeGuide = false }
     }
 }
 
@@ -211,7 +274,9 @@ internal fun TerminalHeader(title: String, endpoint: String, status: String, onB
                            onDetails: (() -> Unit)? = null, onConversation: (() -> Unit)? = null, conversationActive: Boolean = false,
                            onFiles: (() -> Unit)? = null, wrapLines: Boolean = false, onToggleWrap: (() -> Unit)? = null,
                            onRemoteSessions: (() -> Unit)? = null, standalone: Boolean = true,
-                           onImmersive: (() -> Unit)? = null, detail: String? = null) {
+                           onImmersive: (() -> Unit)? = null, detail: String? = null,
+                           onRepairPairing: (() -> Unit)? = null,
+                           extraMenuItems: (@Composable (() -> Unit) -> Unit)? = null) {
     var menu by remember { mutableStateOf(false) }
     val connection = "$endpoint · ${statusLabel(status)}"
     // Standalone it is its own bar; inside a larger glass bar it adds no second surface.
@@ -246,9 +311,12 @@ internal fun TerminalHeader(title: String, endpoint: String, status: String, onB
                 stringResource(if (conversationActive) R.string.chat_terminal else R.string.chat_title), onConversation)
             if (onImmersive != null) TerminalHeaderAction(R.drawable.ic_expand, stringResource(R.string.chat_immersive), onImmersive)
             if (onFiles != null) TerminalHeaderAction(R.drawable.ic_git_folder, stringResource(R.string.sftp_title), onFiles, enabled = status == "ready")
-            if (onClose != null || onDetails != null || onToggleWrap != null || onRemoteSessions != null) Box {
+            if (onClose != null || onDetails != null || onToggleWrap != null || onRemoteSessions != null || onRepairPairing != null || extraMenuItems != null) Box {
                 TerminalHeaderAction(R.drawable.ic_more, stringResource(R.string.more_actions), { menu = true })
                 DropdownMenu(menu, { menu = false }) {
+                    extraMenuItems?.invoke { menu = false }
+                    if (onRepairPairing != null) DropdownMenuItem(text = { Text(stringResource(R.string.pi_reader_repair)) },
+                        onClick = { menu = false; onRepairPairing() })
                     if (onRemoteSessions != null) DropdownMenuItem(text = { Text(stringResource(R.string.remote_sessions)) },
                         onClick = { menu = false; onRemoteSessions() })
                     if (onToggleWrap != null) DropdownMenuItem(

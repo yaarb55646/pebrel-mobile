@@ -23,6 +23,8 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.Job
 
 /** Keeps live terminal transports alive after the activity leaves the foreground. */
 class SessionService : Service() {
@@ -35,6 +37,11 @@ class SessionService : Service() {
     private var idleStopPending = false
     /** Held by default while sessions live, so keepalives still run when the CPU would sleep; the notification can release it. */
     private var wakeLockReleasedByUser = false
+    private var forceAwake = false
+    private var idleRelease: Job? = null
+    private var previousReliable: Boolean? = null
+    private val tailnet get() = (application as PebrelApplication).tailnet
+    private var recoveringProfiles = false
 
     override fun onCreate() {
         super.onCreate()
@@ -46,17 +53,26 @@ class SessionService : Service() {
         // A startForegroundService call has a short deadline. Register the service
         // notification before the StateFlow collector can observe its initial empty state.
         ensureForeground()
-
+        android.util.Log.i("PebrelSession", "service_created batteryExempt=${getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(packageName)}")
         serviceScope.launch {
-            combine(repository.sessions, repository.desktops) { sessions, desktops ->
-                sessions.count { it.status in LIVE_STATES } + desktops.count { it.status in LIVE_STATES }
-            }.distinctUntilChanged().collect { count ->
-                onLiveSessionCountChanged(count)
+            combine(repository.sessions, repository.desktops, repository.background.alwaysAwake, tailnet.state,
+                repository.savedRelaysLoaded) { sessions, desktops, reliable, tailnetState, loaded ->
+                Triple(sessions.count { it.status in LIVE_STATES } + desktops.count { it.keepsSessionService() } +
+                    (if (tailnetState.enabled) 1 else 0) + (if (recoveringProfiles && !loaded) 1 else 0),
+                    backgroundHasWork(sessions, desktops), reliable)
+            }.distinctUntilChanged().collect { (_, _, reliable) ->
+                if (previousReliable != null && previousReliable != reliable) {
+                    wakeLockReleasedByUser = false
+                    forceAwake = false
+                }
+                previousReliable = reliable
+                refreshServiceState()
             }
         }
     }
 
     override fun onDestroy() {
+        android.util.Log.i("PebrelSession", "service_destroyed")
         releaseWakeLock()
         repository.backgroundActive.value = false
         serviceScope.cancel()
@@ -70,18 +86,33 @@ class SessionService : Service() {
         startCommandReceived = true
         when (intent?.action) {
             ACTION_EXIT, LEGACY_STOP_ACTION -> {
+                repository.background.serviceRequested = false
+                recoveringProfiles = false
+                tailnet.setEnabled(false)
                 repository.closeAll()
                 releaseWakeLock()
                 repository.backgroundActive.value = false
                 removeForeground()
                 stopSelfResult(startId)
+                return START_NOT_STICKY
             }
             ACTION_TOGGLE_WAKE_LOCK -> {
+                android.util.Log.i("PebrelSession", "wake_action before=${wakeLock?.isHeld == true}")
                 liveSessionCount = currentLiveSessionCount()
                 ensureForeground()
                 if (liveSessionCount == 0) stopForNoSessions() else toggleWakeLock()
             }
             else -> {
+                if (!repository.background.serviceAllowed || intent == null && !repository.background.serviceRequested) {
+                    repository.backgroundActive.value = false
+                    removeForeground()
+                    stopSelfResult(startId)
+                    return START_NOT_STICKY
+                }
+                repository.background.serviceRequested = true
+                recoveringProfiles = true
+                repository.backgroundActive.value = true
+                repository.restoreSavedDesktops()
                 liveSessionCount = currentLiveSessionCount()
                 ensureForeground()
                 if (liveSessionCount > 0) {
@@ -94,12 +125,13 @@ class SessionService : Service() {
                 }
             }
         }
-        return START_NOT_STICKY
+        return if (repository.background.serviceRequested && liveSessionCount > 0) START_STICKY else START_NOT_STICKY
     }
 
-    private fun onLiveSessionCountChanged(count: Int) {
-        liveSessionCount = count
-        if (count == 0) {
+    private fun refreshServiceState() {
+        // combine can deliver an earlier zero after a restored workspace has been enrolled.
+        liveSessionCount = currentLiveSessionCount()
+        if (liveSessionCount == 0) {
             releaseWakeLock()
             repository.backgroundActive.value = false
             if (startCommandReceived) stopForNoSessions() else idleStopPending = true
@@ -114,12 +146,26 @@ class SessionService : Service() {
 
     private fun holdWakeLockUnlessReleased() {
         val lock = wakeLock ?: return
-        if (!wakeLockReleasedByUser && liveSessionCount > 0 && !lock.isHeld) runCatching { lock.acquire() }
+        if (wakeLockReleasedByUser || liveSessionCount == 0) { idleRelease?.cancel(); idleRelease = null; return }
+        val needed = forceAwake || repository.background.alwaysAwake.value ||
+            backgroundHasWork(repository.sessions.value, repository.desktops.value)
+        if (needed) {
+            idleRelease?.cancel(); idleRelease = null
+            if (!lock.isHeld) runCatching { lock.acquire() }
+        } else if (idleRelease == null && lock.isHeld) {
+            idleRelease = serviceScope.launch {
+                delay(30_000)
+                idleRelease = null
+                releaseWakeLock()
+                publishNotification()
+            }
+        }
     }
 
     private fun stopForNoSessions() {
         if (!startCommandReceived && !idleStopPending) return
         idleStopPending = false
+        repository.background.serviceRequested = false
         releaseWakeLock()
         repository.backgroundActive.value = false
         removeForeground()
@@ -128,7 +174,9 @@ class SessionService : Service() {
 
     private fun currentLiveSessionCount(): Int =
         repository.sessions.value.count { it.status in LIVE_STATES } +
-            repository.desktops.value.count { it.status in LIVE_STATES }
+            repository.desktops.value.count { it.keepsSessionService() } +
+            (if (tailnet.state.value.enabled) 1 else 0) +
+            (if (recoveringProfiles && !repository.savedRelaysLoaded.value) 1 else 0)
 
     private fun ensureForeground() {
         if (foregroundStarted) return
@@ -149,9 +197,11 @@ class SessionService : Service() {
         }
         val lock = wakeLock ?: return
         if (lock.isHeld) {
+            forceAwake = false
             wakeLockReleasedByUser = true
             releaseWakeLock()
         } else {
+            forceAwake = true
             wakeLockReleasedByUser = false
             runCatching { lock.acquire() }
         }
@@ -159,6 +209,8 @@ class SessionService : Service() {
     }
 
     private fun releaseWakeLock() {
+        idleRelease?.cancel()
+        idleRelease = null
         wakeLock?.let { lock ->
             if (lock.isHeld) runCatching { lock.release() }
         }
@@ -194,7 +246,8 @@ class SessionService : Service() {
         return Notification.Builder(this, SESSION_CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_notification)
             .setContentTitle(getString(R.string.app_name))
-            .setContentText(resources.getQuantityString(R.plurals.background_live_sessions, liveSessionCount, liveSessionCount))
+            .setContentText(if (tailnet.state.value.enabled) getString(R.string.background_tailnet_active)
+                else resources.getQuantityString(R.plurals.background_live_sessions, liveSessionCount, liveSessionCount))
             .setSubText(if (wakeLockHeld) getString(R.string.notification_wakelock_active) else null)
             .setContentIntent(open)
             .setCategory(Notification.CATEGORY_SERVICE)
@@ -239,16 +292,25 @@ class SessionService : Service() {
 
         /** Starts the service from an activity or another user initiated app action. */
         fun start(context: Context) {
+            BackgroundPreferences(context.applicationContext).serviceAllowed = true
+            requestStart(context)
+        }
+
+        private fun requestStart(context: Context) {
             val appContext = context.applicationContext
+            BackgroundPreferences(appContext).serviceRequested = true
             val intent = Intent(appContext, SessionService::class.java).setAction(ACTION_START)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) appContext.startForegroundService(intent)
             else appContext.startService(intent)
         }
 
         /** Idempotent at the Android service boundary; safe to call for each new live session. */
-        fun ensureStarted(context: Context) = start(context)
+        fun ensureStarted(context: Context) {
+            if (BackgroundPreferences(context.applicationContext).serviceAllowed) requestStart(context)
+        }
 
         fun stop(context: Context) {
+            BackgroundPreferences(context.applicationContext).apply { serviceRequested = false; serviceAllowed = false }
             context.applicationContext.stopService(Intent(context, SessionService::class.java))
         }
 
@@ -268,13 +330,17 @@ class SessionService : Service() {
 
 object SessionNotices {
     fun task(context: Context, desktop: String, host: String, pane: DesktopPane, process: Long) {
-        if (Build.VERSION.SDK_INT >= 33 && context.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) return
+        if (Build.VERSION.SDK_INT >= 33 && context.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            android.util.Log.i("PebrelNotice", "task_skipped permission=false process=$process pane=${pane.id} seq=${pane.sequence}")
+            return
+        }
         val manager = context.getSystemService(NotificationManager::class.java)
         manager.createNotificationChannel(NotificationChannel("tasks", context.getString(R.string.task_notifications), NotificationManager.IMPORTANCE_DEFAULT))
         val key = "$desktop:${pane.window}:${pane.id}"
         val intent = Intent(context, MainActivity::class.java).setAction("OPEN_TASK").setData(android.net.Uri.parse("pebrel://task/$key"))
             .putExtra("desktop", desktop).putExtra("window", pane.window).putExtra("pane", pane.id)
             .putExtra("process", process)
+            .putExtra("agent_kind", pane.agent?.kind).putExtra("agent_session", pane.agent?.session)
             .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
         val pending = PendingIntent.getActivity(context, 0, intent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
         val message = when (pane.state) {
@@ -283,8 +349,10 @@ object SessionNotices {
             "waiting_input" -> R.string.task_waiting_input
             else -> R.string.task_attention
         }
+        android.util.Log.i("PebrelNotice", "task_submit process=$process window=${pane.window} pane=${pane.id} seq=${pane.sequence} enabled=${manager.areNotificationsEnabled()} importance=${manager.getNotificationChannel("tasks")?.importance}")
         manager.notify(key, 2, Notification.Builder(context, "tasks").setSmallIcon(R.drawable.ic_notification)
             .setContentTitle("$host · ${pane.displayTitle}").setContentText(context.getString(message)).setContentIntent(pending)
             .setVisibility(Notification.VISIBILITY_PRIVATE).setAutoCancel(true).build())
+        android.util.Log.i("PebrelNotice", "task_submitted process=$process pane=${pane.id} seq=${pane.sequence}")
     }
 }

@@ -32,6 +32,16 @@ class TerminalSnapshotView(context: Context) : View(context) {
     private var gestureX = 0f
     private var gestureY = 0f
     var onHistoryPage: ((Long?) -> Unit)? = null
+    var onViewportChanged: ((TerminalViewport) -> Unit)? = null
+    private var lastViewport: TerminalViewport? = null
+    private var viewportPosted = false
+    private var pendingViewport: TerminalViewport? = null
+    var remoteScrollEnabled = false
+        set(value) {
+            if (field == value) return
+            stopScrolling()
+            field = value
+        }
     private var requestedHistoryStart: Long? = null
     private var historyRequestSent = false
     private val scrollbar = TerminalScrollbar(this) { fraction ->
@@ -59,6 +69,7 @@ class TerminalSnapshotView(context: Context) : View(context) {
             if (height > 0) revealCursor(false)
             constrainOffsets()
             invalidate()
+            postViewport()
         }
     var inputTarget: TerminalInputTarget? = null
         set(value) {
@@ -117,7 +128,8 @@ class TerminalSnapshotView(context: Context) : View(context) {
     var frame: TerminalFrame? = null
         set(value) {
             if (field === value) return
-            val follow = field == null || followOutput
+            if (field == null && pendingViewport != null) followOutput = pendingViewport!!.following
+            val follow = if (pendingViewport != null) followOutput else field == null || followOutput
             val previous = renderedFrame
             val previousSourceColumns = field?.columns
             field = value
@@ -134,6 +146,7 @@ class TerminalSnapshotView(context: Context) : View(context) {
             reproject()
             val oldHistory = previous?.history
             val history = renderedFrame?.history
+            restorePendingViewport()
             if (!follow && oldHistory != null && history != null &&
                 !oldHistory.applicationScroll && !history.applicationScroll &&
                 previousSourceColumns == value?.columns) {
@@ -154,7 +167,27 @@ class TerminalSnapshotView(context: Context) : View(context) {
             if (height > 0 && (follow || followInputCursor)) revealCursor(followInputCursor)
             constrainOffsets()
             invalidate()
+            postViewport()
         }
+
+    fun restoreViewport(value: TerminalViewport?) {
+        if (frame == null && value != null) { pendingViewport = value; followOutput = value.following }
+    }
+
+    private fun restorePendingViewport() {
+        val viewport = pendingViewport ?: return
+        val source = frame ?: return
+        val h = source.history ?: return
+        val visual = renderedFrame ?: return
+        if (height <= 0 || width <= 0) return
+        pendingViewport = null
+        followOutput = viewport.following
+        if (viewport.following || h.applicationScroll) return
+        val relative = (viewport.first - h.first).coerceAtLeast(0) * source.columns
+        val row = visual.sourceOffsets?.indexOfLast { it.toLong() <= relative }
+            ?: (relative / source.columns).toInt()
+        offsetY = row.coerceAtLeast(0) * cellHeight
+    }
 
     fun setFont(typeface: Typeface, size: Int) {
         val pixels = size.coerceIn(8, 32) * resources.displayMetrics.scaledDensity
@@ -167,6 +200,7 @@ class TerminalSnapshotView(context: Context) : View(context) {
         reproject()
         constrainOffsets()
         invalidate()
+        postViewport()
     }
 
     fun setZoomScale(value: Float) {
@@ -179,6 +213,7 @@ class TerminalSnapshotView(context: Context) : View(context) {
         reproject()
         constrainOffsets()
         invalidate()
+        postViewport()
     }
 
     private fun metrics() {
@@ -231,6 +266,7 @@ class TerminalSnapshotView(context: Context) : View(context) {
     }
 
     private fun requestHistoryNearEdge() {
+        if (onViewportChanged != null) { reportViewport(); return }
         val source = frame ?: return
         val history = source.history ?: return
         if (history.applicationScroll || onHistoryPage == null) return
@@ -254,14 +290,50 @@ class TerminalSnapshotView(context: Context) : View(context) {
         }
     }
 
+    private fun reportViewport() {
+        val callback = onViewportChanged ?: return
+        val source = frame ?: return
+        val history = source.history?.takeUnless { it.applicationScroll } ?: return
+        val visual = renderedFrame ?: return
+        if (height <= 0 || visual.rows.isEmpty()) return
+        fun row(pixel: Float): Long {
+            val index = (pixel / cellHeight).toInt().coerceIn(0, visual.rows.lastIndex)
+            return history.first + (visual.sourceOffsets?.get(index)?.div(source.columns) ?: index)
+        }
+        val viewport = TerminalViewport(row(offsetY), row(offsetY + height - 1), followOutput)
+        if (!viewport.following) historyRequestSent = false
+        if (lastViewport != viewport) { lastViewport = viewport; callback(viewport) }
+    }
+
+    private fun postViewport() {
+        if (viewportPosted) return
+        viewportPosted = true
+        post { viewportPosted = false; reportViewport() }
+    }
+
+    fun returnToLatest() {
+        stopScrolling()
+        selection.clear()
+        historyRequestSent = false
+        followOutput = true
+        followInputCursor = false
+        requestHistory(null)
+        offsetY = maxY()
+        revealCursor(false)
+        invalidate()
+        postViewport()
+    }
+
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         stopScrolling()
         selection.clear()
         metrics()
         reproject()
+        restorePendingViewport()
         if (followOutput && frame?.cursorVisible != true) offsetY = maxY()
         if (followOutput || followInputCursor) revealCursor(followInputCursor)
         constrainOffsets()
+        postViewport()
     }
 
     override fun onDraw(canvas: Canvas) {
@@ -302,6 +374,7 @@ class TerminalSnapshotView(context: Context) : View(context) {
             pinchInProgress = true
             stopScrolling()
             reportZoom(true)
+            postViewport()
             return true
         }
         override fun onScale(detector: ScaleGestureDetector): Boolean {
@@ -316,12 +389,14 @@ class TerminalSnapshotView(context: Context) : View(context) {
             constrainOffsets()
             invalidate()
             reportZoom(true)
+            postViewport()
             return true
         }
         override fun onScaleEnd(detector: ScaleGestureDetector) {
             pinchInProgress = false
             onZoomScaleChanged?.invoke(zoom)
             reportZoom(false)
+            postViewport()
         }
     })
 
@@ -376,7 +451,7 @@ class TerminalSnapshotView(context: Context) : View(context) {
         val target = scrollTarget
         val source = frame
         // 先移动已在手机上的网格；本地边缘以外仍遵守原有远端滚轮及权限边界。
-        if (source != null && source.history?.applicationScroll != false &&
+        if (remoteScrollEnabled && source != null && source.history?.applicationScroll != false &&
             source.rows.isNotEmpty() && source.columns > 0 &&
             target?.supportsScroll == true) {
             val remaining = dy - (offsetY - previousY)
@@ -496,9 +571,7 @@ class TerminalSnapshotView(context: Context) : View(context) {
 
     fun showKeyboard() {
         if (inputTarget == null) return
-        stopScrolling()
-        if (frame?.history?.applicationScroll == false) { followOutput = true; requestHistory(null) }
-        followInputCursor = true
+        followLiveInput()
         revealCursor(true)
         constrainOffsets()
         invalidate()
@@ -516,9 +589,7 @@ class TerminalSnapshotView(context: Context) : View(context) {
         info.initialSelEnd = 0
         return TerminalInputConnection(this, target, { inputTarget === target && inputGeneration == generation }, {
             composingText = it
-            stopScrolling()
-            if (frame?.history?.applicationScroll == false) { followOutput = true; requestHistory(null) }
-            followInputCursor = true
+            followLiveInput()
         })
     }
 
@@ -530,6 +601,8 @@ class TerminalSnapshotView(context: Context) : View(context) {
         inputGeneration++
         composingText = ""
         onHistoryPage = null
+        onViewportChanged = null
+        lastViewport = null
         super.onDetachedFromWindow()
     }
 
@@ -543,6 +616,18 @@ class TerminalSnapshotView(context: Context) : View(context) {
         if (frame?.cursorVisible != true) offsetY = maxY()
         revealCursor(false)
         invalidate(); reportZoom(false)
+        postViewport()
+    }
+
+    private fun followLiveInput() {
+        stopScrolling()
+        if (frame?.history?.applicationScroll == false) {
+            if (!followOutput) historyRequestSent = false
+            followOutput = true
+            requestHistory(null)
+            postViewport()
+        }
+        followInputCursor = true
     }
 
     override fun onKeyDown(code: Int, event: KeyEvent): Boolean =
@@ -552,8 +637,7 @@ class TerminalSnapshotView(context: Context) : View(context) {
         if (selection.key(code, event, action)) return true
         val target = inputTarget ?: return false
         if (KeyEvent.isModifierKey(code) || code in setOf(KeyEvent.KEYCODE_BACK, KeyEvent.KEYCODE_VOLUME_UP, KeyEvent.KEYCODE_VOLUME_DOWN)) return false
-        stopScrolling()
-        if (frame?.history?.applicationScroll == false) { followOutput = true; requestHistory(null) }
+        followLiveInput()
         val mods = (if (event.isShiftPressed) 1 else 0) or (if (event.isCtrlPressed) 2 else 0) or
             (if (event.isAltPressed) 4 else 0) or (if (event.isMetaPressed) 8 else 0)
         val point = event.getUnicodeChar(event.metaState and KeyEvent.META_CTRL_MASK.inv())

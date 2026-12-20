@@ -55,6 +55,23 @@ class DesktopReconnectTest {
             DesktopFailureKind.PEER_OFFLINE, DesktopFailureKind.TIMEOUT)) assertTrue(DesktopReconnect.retryable(failure))
     }
 
+    @Test fun liveServiceKeepsBackgroundRetriesAndExplicitCloseCancelsThem() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val attempts = mutableListOf<String>()
+        val reconnect = DesktopReconnect(this) { attempts += it }
+        try {
+            reconnect.foreground(true)
+            reconnect.schedule("pc")
+            reconnect.foreground(false, keepAlive = true)
+            advanceTimeBy(501); runCurrent()
+            assertEquals(listOf("pc"), attempts)
+            reconnect.schedule("pc")
+            reconnect.forget("pc")
+            advanceTimeBy(60_000); runCurrent()
+            assertEquals(1, attempts.size)
+        } finally { reconnect.clear(); Dispatchers.resetMain() }
+    }
+
     @Test fun startingAnAttemptDoesNotResetTheFailureBackoff() = runTest {
         Dispatchers.setMain(StandardTestDispatcher(testScheduler))
         var attempts = 0

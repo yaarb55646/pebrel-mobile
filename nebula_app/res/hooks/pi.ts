@@ -66,16 +66,23 @@ export default async function (pi: ExtensionAPI) {
   let sequence = 0;
   const sequenceEpoch = BigInt(Date.now()) * 1000000n;
   const bridge_instance = randomUUID();
+  let readerBranch = randomUUID();
   const send = (kind: "session-start" | "prompt" | "tool-complete" | "done" | "session-end", ctx?: any, result: { stop_reason?: string } = {}) => {
     const hook = process.env.PEBREL_HOOK_EXE ?? process.env.NEBULA_HOOK_EXE;
     if (!hook) return;
     try {
       const identity = sessionFor(ctx);
+      let pi_reader;
+      if (SOURCE === "pi" && typeof ctx?.sessionManager?.getLeafId === "function") {
+        const leaf = ctx.sessionManager.getLeafId();
+        if (leaf === null || typeof leaf === "string") pi_reader = { branch: readerBranch, leaf };
+      }
       const bridge_sequence = (sequenceEpoch + BigInt(++sequence)).toString();
       const event_id = `${bridge_instance}:${bridge_sequence}`;
       const child = spawn(hook, [SOURCE, JSON.stringify({
         kind,
         ...identity,
+        ...(pi_reader ? { pi_reader } : {}),
         bridge_instance,
         bridge_sequence,
         event_id,
@@ -120,6 +127,22 @@ export default async function (pi: ExtensionAPI) {
     send("session-start", ctx);
   }); } catch (_) {}
   try { pi.on("tool_result", async (_event, ctx) => send("tool-complete", ctx)); } catch (_) {}
+  if (SOURCE === "pi") {
+    // message_end extensions run BEFORE Pi persists that message. turn_end runs
+    // after the assistant and tool results have been appended to the native tree.
+    try { pi.on("turn_end", async (_event, ctx) => {
+      if (active) send("tool-complete", ctx);
+    }); } catch (_) {}
+    // Navigation can change the active branch without appending a transcript line.
+    // Its generation invalidates mobile actions captured before the navigation.
+    try { pi.on("session_tree", async (_event, ctx) => {
+      readerBranch = randomUUID();
+      send("session-start", ctx);
+    }); } catch (_) {}
+    try { pi.on("session_compact", async (_event, ctx) => {
+      send(active ? "tool-complete" : "session-start", ctx);
+    }); } catch (_) {}
+  }
   try { pi.on("session_shutdown", async (_event, ctx) => {
     active = false;
     send("session-end", ctx);

@@ -3,7 +3,9 @@ package io.github.kuddev.pebrel.mobile.connection
 import kotlinx.coroutines.TimeoutCancellationException
 import org.json.JSONException
 import java.io.IOException
+import java.io.EOFException
 import java.net.ConnectException
+import java.net.SocketException
 import java.net.NoRouteToHostException
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
@@ -34,18 +36,33 @@ fun classifyDesktopFailure(error: Throwable?, tlsEstablished: Boolean = false): 
     return when {
         causes.any { it is PairingCertificateChanged } -> DesktopFailureKind.CERTIFICATE_CHANGED
         causes.any { it is CertificateExpiredException || it is CertificateNotYetValidException } -> DesktopFailureKind.CERTIFICATE_DATE
-        causes.any { it is SSLPeerUnverifiedException || it is SSLHandshakeException || it is CertificateException } -> DesktopFailureKind.TLS
+        causes.any { it is SSLPeerUnverifiedException || it is CertificateException } -> DesktopFailureKind.TLS
+        // A transport can disappear during a handshake, especially while replacing a
+        // VPN route. Retry the connection, never relax trust checks on the next attempt.
+        causes.any { it is SocketTimeoutException || it is TimeoutCancellationException } -> DesktopFailureKind.TIMEOUT
+        causes.any { it is ConnectException } -> DesktopFailureKind.REFUSED
+        causes.any { it is EOFException || it is SocketException } -> DesktopFailureKind.NETWORK
+        causes.any { it is SSLHandshakeException && interruptedHandshake(it) } -> DesktopFailureKind.NETWORK
+        causes.any { it is SSLHandshakeException } -> DesktopFailureKind.TLS
         // Conscrypt 在已建立的 TLS 连接被网络中断时也会抛 SSLException；
         // 只有握手/证书失败才应阻止重连，每次重连仍完整验证证书和主机身份。
         !tlsEstablished && causes.any { it is SSLException } -> DesktopFailureKind.TLS
         causes.any { it is UnknownHostException } -> DesktopFailureKind.DNS
-        causes.any { it is SocketTimeoutException || it is TimeoutCancellationException } -> DesktopFailureKind.TIMEOUT
-        causes.any { it is ConnectException } -> DesktopFailureKind.REFUSED
         causes.any { it is NoRouteToHostException || it is IOException } -> DesktopFailureKind.NETWORK
         causes.any { it is JSONException } -> DesktopFailureKind.PROTOCOL
         else -> DesktopFailureKind.UNKNOWN
     }
 }
+
+private fun interruptedHandshake(error: SSLHandshakeException): Boolean {
+    val message = error.message.orEmpty().lowercase(java.util.Locale.ROOT)
+    return listOf("connection closed", "connection reset", "unexpected end of stream", "peer closed connection")
+        .any(message::contains)
+}
+
+/** Types only: exception messages can contain URLs, credentials or server response text. */
+internal fun transportFailureTypes(error: Throwable): String =
+    generateSequence(error) { it.cause }.take(8).joinToString(" -> ") { it.javaClass.simpleName }
 
 internal fun desktopHttpFailure(status: Int?): DesktopFailureKind? = when (status) {
     null, 101 -> null

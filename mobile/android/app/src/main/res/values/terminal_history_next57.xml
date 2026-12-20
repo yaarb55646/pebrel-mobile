@@ -1,0 +1,10 @@
+<resources>
+    <string name="terminal_browse_local">Scroll on phone</string>
+    <string name="terminal_scroll_remote">Scroll on computer</string>
+    <string name="terminal_scroll_options">Scrolling options</string>
+    <string name="terminal_remote_active">Scrolling computer · Tap to stop</string>
+    <string name="terminal_scroll_remote_hint">Scrolling controls the program on your computer.</string>
+    <string name="terminal_browse_application_hint">This full-screen program provides only its current screen. Choose Scroll on computer to control it.</string>
+    <string name="terminal_browse_unavailable">Only the received screen is available for local browsing.</string>
+    <string name="terminal_history_failed">History could not be loaded. Your current view is kept.</string>
+</resources>

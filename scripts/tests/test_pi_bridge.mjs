@@ -53,6 +53,38 @@ const context = (id, file) => ({
   sessionManager: { getSessionId: () => id, getSessionFile: () => file },
 });
 
+test('reader cursor follows the live leaf and changes generation on tree navigation', async () => {
+  const previous = process.env.PEBREL_HOOK_EXE;
+  process.env.PEBREL_HOOK_EXE = 'test-hook';
+  const first = events.length;
+  try {
+    const callbacks = new Map();
+    await bridge.default({ on: (kind, callback) => callbacks.set(kind, callback) });
+    let leaf = null;
+    const ctx = context('reader');
+    ctx.sessionManager.getLeafId = () => leaf;
+    await callbacks.get('session_start')({}, ctx);
+    const branch = events.at(-1).pi_reader.branch;
+    assert.equal(events.at(-1).pi_reader.leaf, null);
+    leaf = 'user-entry';
+    await callbacks.get('agent_start')({}, ctx);
+    assert.deepEqual(events.at(-1).pi_reader, { branch, leaf });
+    leaf = 'answer-entry';
+    await callbacks.get('turn_end')({}, ctx);
+    assert.deepEqual(events.at(-1).pi_reader, { branch, leaf });
+    leaf = 'previous-branch';
+    await callbacks.get('session_tree')({}, ctx);
+    assert.notEqual(events.at(-1).pi_reader.branch, branch);
+    assert.equal(events.at(-1).pi_reader.leaf, leaf);
+    assert.equal(events.at(-1).session_id, 'reader');
+    assert.ok(events.slice(first).every((event, i, all) => i === 0 || BigInt(event.bridge_sequence) > BigInt(all[i - 1].bridge_sequence)));
+  } finally {
+    events.splice(first);
+    if (previous === undefined) delete process.env.PEBREL_HOOK_EXE;
+    else process.env.PEBREL_HOOK_EXE = previous;
+  }
+});
+
 test('the unchanged runtime imports load with old, new, absent and malformed SDK versions', async () => {
   const cases = [
     ['@mariozechner/pi-coding-agent', '0.60.0', false],

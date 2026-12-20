@@ -27,6 +27,70 @@ fn remote_hook(session: &str, name: &str, process: &str, sequence: u64) -> AiHoo
 }
 
 #[gpui::test]
+fn pi_conversation_reads_only_the_hook_owned_native_file(cx: &mut TestAppContext) {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("pi-test.jsonl");
+    std::fs::write(&path, concat!(
+        "{\"type\":\"session\",\"version\":3,\"id\":\"pi-file\"}\n",
+        "{\"type\":\"message\",\"id\":\"a\",\"parentId\":null,\"message\":{\"role\":\"user\",\"content\":\"Explain this function\"}}\n",
+        "{\"type\":\"message\",\"id\":\"b\",\"parentId\":\"a\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"A native answer\"}]}}\n"
+    )).unwrap();
+    let (view, window, _) = open(cx);
+    let source = view.update(window, |view, cx| {
+        view.exec_context = Some(crate::runtime_exec::PaneExecContext::from_pty_options(
+            &nebula_terminal::tty::Options::default(),
+        ));
+        let payload = serde_json::json!({"kind":"session-start", "session_id":"pi-file",
+            "session_file":path.to_str().unwrap(), "bridge_sequence":1,
+            "pi_reader":{"branch":"native-file-test","leaf":"b"}});
+        let event = crate::ai_hook::parse_remote_envelope(
+            format!("nebula-hook/1 source=pi pane=42\n{payload}").as_bytes(),
+            Some(42),
+        )
+        .unwrap();
+        assert!(view.handle_ai_hook(&event, cx));
+        let identity = view.runtime_conversation_identity().unwrap();
+        view.runtime_conversation_source(&identity).unwrap()
+    });
+    let page = crate::assistant_answer::conversation::read(source, None, None).unwrap();
+    assert_eq!(page["messages"][0]["text"], "Explain this function");
+    assert_eq!(page["messages"][1]["text"], "A native answer");
+    view.update(window, |view, _| {
+        let mut identity = view.runtime_conversation_identity().unwrap();
+        identity.session_id = "another-pane".into();
+        assert!(view.runtime_conversation_source(&identity).is_err());
+    });
+}
+
+#[gpui::test]
+fn pi_branch_navigation_invalidates_mobile_actions_but_leaf_growth_does_not(
+    cx: &mut TestAppContext,
+) {
+    let (view, window, _) = open(cx);
+    view.update(window, |view, cx| {
+        let event = |branch: &str, leaf: &str, seq: u64| {
+            let payload = serde_json::json!({"kind":"session-start", "session_id":"pi-native",
+                "bridge_sequence":seq, "pi_reader":{"branch":branch,"leaf":leaf}});
+            crate::ai_hook::parse_remote_envelope(
+                format!("nebula-hook/1 source=pi pane=42\n{payload}").as_bytes(),
+                Some(42),
+            )
+            .unwrap()
+        };
+        assert!(view.handle_ai_hook(&event("first", "a", 1), cx));
+        let original = view.runtime_conversation_identity().unwrap();
+        assert!(view.handle_ai_hook(&event("first", "b", 2), cx));
+        assert!(view.runtime_conversation_check(&original).is_ok());
+        assert!(view.handle_ai_hook(&event("second", "a", 3), cx));
+        assert!(view.runtime_conversation_check(&original).is_err());
+        assert!(!view.handle_ai_hook(&event("first", "b", 2), cx));
+        assert_eq!(view.pi_reader.as_ref().unwrap().1.branch, "second");
+        view.clear_foreground_agent_state(cx);
+        assert!(view.pi_reader.is_none());
+    });
+}
+
+#[gpui::test]
 fn wsl_claude_session_end_without_shell_markers_clears_the_saved_agent(cx: &mut TestAppContext) {
     let (view, window, _) = open(cx);
     view.update(window, |view, cx| {

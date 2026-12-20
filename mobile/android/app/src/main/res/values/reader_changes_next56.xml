@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="reader_terminal_error">Terminal error · show details</string>
+    <string name="reader_terminal_hide_details">Hide terminal details</string>
+    <plurals name="reader_recorded_files_changed">
+        <item quantity="one">Recorded changes in %1$d file</item>
+        <item quantity="other">Recorded changes in %1$d files</item>
+    </plurals>
+    <string name="reader_changes_partial">Some changes may be missing from the loaded tool records.</string>
+    <string name="reader_changes_view">View recorded changes</string>
+    <string name="reader_changes_fewer_files">Show fewer files</string>
+    <string name="reader_changes_all_files">Show all %1$d files</string>
+    <string name="reader_changes_title">Recorded edits</string>
+    <string name="reader_change_added">Added</string>
+    <string name="reader_change_updated">Edited</string>
+    <string name="reader_change_deleted">Deleted</string>
+    <string name="reader_change_moved">Moved</string>
+    <string name="reader_change_written">Written</string>
+    <string name="reader_change_patch">Recorded patch</string>
+    <string name="reader_change_before">Before · recorded snippet</string>
+    <string name="reader_change_after">After · recorded snippet</string>
+    <string name="reader_change_new_only">Recorded new content. Earlier content is unavailable.</string>
+    <string name="reader_change_no_preview">This tool record has no patch or before and after text.</string>
+    <string name="reader_change_empty">Empty</string>
+    <string name="reader_change_preview_limited">Preview shortened.</string>
+</resources>

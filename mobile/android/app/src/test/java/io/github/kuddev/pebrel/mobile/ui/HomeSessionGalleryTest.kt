@@ -1,12 +1,20 @@
 package io.github.kuddev.pebrel.mobile.ui
 
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
+import androidx.compose.runtime.Composable
+import io.github.kuddev.pebrel.mobile.connection.DesktopPane
+import io.github.kuddev.pebrel.mobile.connection.HostProfile
+import io.github.kuddev.pebrel.mobile.connection.RelayProfile
+import io.github.kuddev.pebrel.mobile.session.DesktopWorkspace
 import io.github.kuddev.pebrel.mobile.session.LocalSession
+import org.junit.Assert.assertTrue
 import io.github.kuddev.pebrel.terminal.SessionTransport
 import io.github.kuddev.pebrel.terminal.TerminalCallbacks
 import io.github.kuddev.pebrel.terminal.TerminalFrame
@@ -24,38 +32,76 @@ import org.robolectric.annotation.Config
 class HomeSessionGalleryTest {
     @get:Rule val compose = createComposeRule()
 
-    @Test fun localPreviewKeepsTerminalOutputAndTheWholeCardOpensItsSession() {
+    @Test fun fullWidthLocalRowOpensFromThePadding() {
         val terminal = galleryTerminalFixture()
         var opened = ""
         try {
-            compose.setContent { MaterialTheme { HomeScreen(
-                listOf(LocalSession("local", "Build preview", "Local", terminal, "ready")),
-                emptyList(), emptyList(), emptyList(), { opened = it },
-                {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {},
+            compose.setContent { MaterialTheme { TestHomeScreen(
+                sessions = listOf(LocalSession("local", "Build preview", "Local", terminal, "ready")),
+                onSession = { opened = it },
             ) } }
-            compose.onNodeWithText("$ cargo test\n24 tests passed\n~/workspace $").assertIsDisplayed()
-            compose.onNodeWithText("Build preview").assertHeightIsAtLeast(180.dp).assertWidthIsAtLeast(133.dp)
+            compose.onNodeWithText("Build preview").assertHeightIsAtLeast(70.dp).assertWidthIsAtLeast(340.dp)
                 .performTouchInput { click(Offset(2f, height / 2f)) }
             compose.runOnIdle { assertEquals("local", opened) }
         } finally { terminal.finishIfRunning() }
     }
 
-    @Test fun horizontalGalleryKeepsSessionsBeyondTheFirstFourReachable() {
+    @Test fun verticalListStacksRowsAndKeepsLaterSessionsReachable() {
         val terminal = galleryTerminalFixture()
         var opened = ""
         try {
-            compose.setContent { MaterialTheme { HomeScreen(
-                (1..6).map { LocalSession("session-$it", "Session $it", "Local", terminal, "ready") },
-                emptyList(), emptyList(), emptyList(), { opened = it },
-                {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {},
+            compose.setContent { MaterialTheme { TestHomeScreen(
+                sessions = (1..14).map { LocalSession("session-$it", "Session $it", "Local", terminal, "ready") },
+                onSession = { opened = it },
             ) } }
-            compose.onNode(SemanticsMatcher.keyIsDefined(SemanticsProperties.HorizontalScrollAxisRange))
-                .performScrollToNode(hasText("Session 6"))
-            compose.onNodeWithText("Session 6").assertIsDisplayed().performClick()
-            compose.runOnIdle { assertEquals("session-6", opened) }
+            val first = compose.onNodeWithText("Session 1").getUnclippedBoundsInRoot()
+            val second = compose.onNodeWithText("Session 2").getUnclippedBoundsInRoot()
+            assertEquals(first.left, second.left)
+            assertEquals(first.right, second.right)
+            assertTrue(first.bottom <= second.top)
+            compose.onNodeWithTag("home-session-list").performScrollToNode(hasText("Session 14"))
+            compose.onNodeWithText("Session 14").assertIsDisplayed().performClick()
+            compose.runOnIdle { assertEquals("session-14", opened) }
         } finally { terminal.finishIfRunning() }
     }
+
+    @Test fun longTitlesAndMissingPathsKeepTheSameRowHeightAtLargeFontScale() {
+        val title = "Build preview for a workspace with a very long path and several active sessions"
+        val computer = DesktopWorkspace(
+            "desktop", HostProfile("host", "Computer", "localhost", 22, "user"),
+            panes = listOf(
+                DesktopPane(1, 1, title, "/project/docs", "pwsh", "idle", 1),
+                DesktopPane(2, 1, "Shell", "", "pwsh", "running", 1),
+            ), status = "ready", hasConnected = true,
+        )
+        compose.setContent { MaterialTheme {
+            CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, fontScale = 2f)) {
+                TestHomeScreen(desktops = listOf(computer))
+            }
+        } }
+        val long = compose.onNodeWithText(title).getUnclippedBoundsInRoot()
+        val short = compose.onNodeWithText("Shell").getUnclippedBoundsInRoot()
+        assertEquals("Each row reserves the same title, subtitle and path lines", short.bottom - short.top, long.bottom - long.top)
+        assertEquals(short.right - short.left, long.right - long.left)
+    }
 }
+
+@Composable
+internal fun TestHomeScreen(
+    sessions: List<LocalSession> = emptyList(),
+    desktops: List<DesktopWorkspace> = emptyList(),
+    relays: List<RelayProfile> = emptyList(),
+    onSession: (String) -> Unit = {},
+    onDesktop: (String) -> Unit = {},
+    onRelay: (RelayProfile) -> Unit = {},
+    onAddRelay: () -> Unit = {},
+    onPane: (String, DesktopPane) -> Unit = { _, _ -> },
+    onNewAgent: () -> Unit = {},
+    onHosts: () -> Unit = {},
+    onLocal: () -> Unit = {},
+    onDeployRelay: () -> Unit = {},
+) = HomeScreen(sessions, desktops, relays, onSession, onDesktop, onRelay, onAddRelay, onPane,
+    onTab = { _, _ -> }, onNewAgent = onNewAgent, onHosts = onHosts, onLocal = onLocal, onDeployRelay = onDeployRelay)
 
 /** A retained terminal frame, with no PTY, polling or native renderer started by the gallery. */
 internal fun galleryTerminalFixture(): TerminalSession {

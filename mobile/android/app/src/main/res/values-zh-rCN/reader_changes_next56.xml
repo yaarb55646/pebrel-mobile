@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="reader_terminal_error">终端错误 · 查看详情</string>
+    <string name="reader_terminal_hide_details">收起终端详情</string>
+    <plurals name="reader_recorded_files_changed">
+        <item quantity="other">记录到 %1$d 个文件的改动</item>
+    </plurals>
+    <string name="reader_changes_partial">已加载的工具记录可能未包含全部改动。</string>
+    <string name="reader_changes_view">查看改动记录</string>
+    <string name="reader_changes_fewer_files">收起文件列表</string>
+    <string name="reader_changes_all_files">展开全部 %1$d 个文件</string>
+    <string name="reader_changes_title">改动记录</string>
+    <string name="reader_change_added">新增</string>
+    <string name="reader_change_updated">修改</string>
+    <string name="reader_change_deleted">删除</string>
+    <string name="reader_change_moved">移动</string>
+    <string name="reader_change_written">写入</string>
+    <string name="reader_change_patch">记录的补丁</string>
+    <string name="reader_change_before">修改前片段</string>
+    <string name="reader_change_after">修改后片段</string>
+    <string name="reader_change_new_only">仅记录了写入后的内容。</string>
+    <string name="reader_change_no_preview">这次工具调用未记录补丁或修改前后的文本。</string>
+    <string name="reader_change_empty">空内容</string>
+    <string name="reader_change_preview_limited">预览内容已截短。</string>
+</resources>

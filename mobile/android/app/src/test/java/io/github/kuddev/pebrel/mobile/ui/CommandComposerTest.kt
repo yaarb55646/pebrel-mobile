@@ -244,11 +244,17 @@ class CommandComposerTest {
         val sent = mutableListOf<String>()
         repository.setDraft("chat-test", "Please continue the current task")
         compose.setContent { PebrelTheme {
+            renderedView = LocalView.current
             CommandComposer("chat-test", repository, true, false, null, null, conversation = true) {
                 sent += it
                 accepted
             }
         } }
+        compose.onNodeWithContentDescription(context.getString(R.string.composer_expand_editor)).assertDoesNotExist()
+        compose.onNodeWithContentDescription(context.getString(R.string.voice_hold)).assertDoesNotExist()
+        compose.onNodeWithTag("composer-editor").assertHeightIsEqualTo(48.dp)
+        compose.onNodeWithContentDescription(context.getString(R.string.send)).assertHeightIsAtLeast(48.dp)
+        saveSurface("composer-editor", "reader-compact-composer")
         compose.onNodeWithContentDescription(context.getString(R.string.send)).performClick()
         compose.onNode(hasSetTextAction()).assertTextEquals("Please continue the current task")
         compose.runOnIdle { accepted = true }
@@ -257,6 +263,11 @@ class CommandComposerTest {
         compose.onNode(hasSetTextAction()).assert(SemanticsMatcher.expectValue(SemanticsProperties.EditableText, AnnotatedString("")))
         compose.onNodeWithText(context.getString(R.string.chat_compose)).assertIsDisplayed()
         assertEquals(listOf("Please continue the current task", "Please continue the current task"), sent)
+        compose.onNode(hasSetTextAction()).performTextInput("Revised message")
+        compose.onNodeWithContentDescription(context.getString(R.string.composer_tools)).performClick()
+        compose.onNodeWithText(context.getString(R.string.composer_aux_keys)).assertDoesNotExist()
+        compose.onNodeWithText(context.getString(R.string.composer_show_keyboard)).assertDoesNotExist()
+        compose.onNodeWithText(context.getString(R.string.composer_undo)).assertIsDisplayed()
     }
 
     @Test fun oneSlotSwitchesModesWithoutLosingDraftOrKeepingAnEmptyToolbar() {
@@ -389,8 +400,8 @@ class CommandComposerTest {
         assertTrue(repository.sessions.value.isEmpty())
     }
 
-    private fun saveSurface(tag: String) {
-        val file = File("build/reports/composer/$tag.png")
+    private fun saveSurface(tag: String, name: String = tag) {
+        val file = File("build/reports/composer/$name.png")
         check(file.parentFile!!.isDirectory || file.parentFile!!.mkdirs())
         val bounds = compose.onNodeWithTag(tag).fetchSemanticsNode().boundsInRoot
         compose.runOnIdle {

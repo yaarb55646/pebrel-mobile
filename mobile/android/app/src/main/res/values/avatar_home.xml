@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="home_connected">Connected</string>
+    <string name="home_reconnecting">Reconnecting to the computer…</string>
+    <string name="home_reconnect">Reconnect</string>
+    <string name="home_waiting_input">Waiting for input</string>
+    <string name="home_advanced_tools">Advanced tools</string>
+    <string name="agent_avatars">Agent avatars</string>
+    <string name="agent_avatar_choose">Choose image</string>
+    <string name="agent_avatar_restore">Restore default</string>
+    <string name="agent_avatar_error">The avatar could not be updated. The previous avatar is kept.</string>
+</resources>

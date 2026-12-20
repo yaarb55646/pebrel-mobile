@@ -53,15 +53,19 @@ android {
         }
     }
     packaging { resources.excludes += setOf("META-INF/DEPENDENCIES", "META-INF/versions/9/OSGI-INF/MANIFEST.MF") }
+    // Go already strips symbols; preserve the audited AAR bytes for provenance checks.
+    packaging.jniLibs.keepDebugSymbols += "**/libgojni.so"
     lint { abortOnError = true }
     testBuildType = "preview"
     testOptions { unitTests.isIncludeAndroidResources = true }
     sourceSets["main"].assets.srcDir("build/generated/pebrelAssets")
     sourceSets["main"].assets.srcDir("build/generated/nativeRelayAssets")
+    sourceSets["main"].assets.srcDir("../tailnet/assets")
     sourceSets["main"].res.srcDir("build/generated/pebrelResources")
 }
 
 dependencies {
+    implementation(files("../tailnet/pebrel-tailnet.aar"))
     // CommonMark 0.30 uses Java collection factories; support the same parser on API 26+.
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.5")
     implementation("org.commonmark:commonmark:0.30.0")
@@ -89,6 +93,8 @@ dependencies {
     testImplementation("com.squareup.okhttp3:okhttp-tls:4.12.0")
     testImplementation("androidx.compose.ui:ui-test-junit4")
     debugImplementation("androidx.compose.ui:ui-test-manifest")
+    // Unit UI tests run against preview, which needs the same test host Activity.
+    "previewImplementation"("androidx.compose.ui:ui-test-manifest")
     androidTestImplementation("androidx.test:runner:1.6.2")
     androidTestImplementation("androidx.test.ext:junit:1.2.1")
     androidTestImplementation("androidx.test:rules:1.6.1")

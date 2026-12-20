@@ -33,8 +33,9 @@ internal fun desktopTerminalColors(frame: TerminalFrame?, fallback: ColorScheme)
 }
 
 @Composable
-fun DesktopTerminalTheme(frame: TerminalFrame?, systemBars: Boolean = false, content: @Composable () -> Unit) {
-    val colors = desktopTerminalColors(frame, MaterialTheme.colorScheme)
+fun DesktopTerminalTheme(frame: TerminalFrame?, systemBars: Boolean = false, usePhoneTheme: Boolean = false,
+                         content: @Composable () -> Unit) {
+    val colors = if (usePhoneTheme) MaterialTheme.colorScheme else desktopTerminalColors(frame, MaterialTheme.colorScheme)
     val view = LocalView.current
     if (systemBars) SideEffect {
         (view.context as? android.app.Activity)?.window?.let { window ->

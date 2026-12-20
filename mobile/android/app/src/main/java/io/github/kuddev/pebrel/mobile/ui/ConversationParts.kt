@@ -115,23 +115,26 @@ internal fun PromptCard(prompt: ConversationPrompt, enabled: Boolean, onChoose: 
 
 @Composable
 internal fun ConversationStatusLine(state: String, label: String, elapsedSeconds: Long?, canInterrupt: Boolean,
-                                    onInterrupt: () -> Unit, modifier: Modifier = Modifier) {
+                                    onInterrupt: () -> Unit, modifier: Modifier = Modifier, compact: Boolean = false) {
     val colors = MaterialTheme.colorScheme
     val dot = when (state) {
         "running" -> colors.primary
         "failed" -> colors.error
         else -> colors.onSurfaceVariant
     }
-    Row(modifier.glass(RoundedCornerShape(50), GlassTier.Light, GlassLift.Raised).heightIn(min = 40.dp)
-        .padding(start = 14.dp, end = if (canInterrupt) 4.dp else 14.dp),
+    Row(modifier.then(if (compact) Modifier else Modifier.glass(RoundedCornerShape(50), GlassTier.Light, GlassLift.Raised))
+        .heightIn(min = if (compact) 28.dp else 40.dp)
+        .padding(start = if (compact) 4.dp else 14.dp, end = if (canInterrupt || compact) 4.dp else 14.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         Box(Modifier.size(7.dp).background(dot, CircleShape))
         val elapsed = elapsedSeconds?.let { seconds ->
             if (seconds < 60) stringResource(R.string.chat_elapsed_seconds, seconds)
             else stringResource(R.string.chat_elapsed_minutes, seconds / 60, seconds % 60)
         }
-        Text(listOfNotNull(label, elapsed).joinToString(" · "), style = MaterialTheme.typography.labelLarge,
-            color = colors.onSurface, maxLines = 1)
+        Text(listOfNotNull(label, elapsed).joinToString(" · "), Modifier.weight(1f),
+            style = if (compact) MaterialTheme.typography.bodySmall else MaterialTheme.typography.labelLarge,
+            color = colors.onSurface, maxLines = if (compact) 2 else 1,
+            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
         if (canInterrupt) TextButton(onInterrupt) { Text(stringResource(R.string.chat_interrupt)) }
     }
 }
@@ -150,11 +153,11 @@ internal fun ConversationNotice(text: String, error: Boolean = false, action: St
 }
 
 @Composable
-internal fun BackToLatest(unseen: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier) {
+internal fun BackToLatest(unseen: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true) {
     val colors = MaterialTheme.colorScheme
     val label = stringResource(R.string.chat_latest)
     Row(modifier.glass(RoundedCornerShape(50), GlassTier.Heavy, GlassLift.Floating)
-        .pressClickable(role = Role.Button, onClickLabel = label, onClick = onClick)
+        .pressClickable(enabled = enabled, role = Role.Button, onClickLabel = label, onClick = onClick)
         .heightIn(min = 40.dp).padding(horizontal = 14.dp)
         .semantics { contentDescription = label },
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {

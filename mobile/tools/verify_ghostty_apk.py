@@ -43,15 +43,27 @@ def verify(path: Path) -> dict:
         for descriptor in (b"Lio/github/kuddev/pebrel/ssh/NativeLink;", b"Lio/github/kuddev/pebrel/voice/NativeWhisper;"):
             if not any(descriptor in payload for payload in dex):
                 raise ValueError("Mobile link or voice JNI class missing from application")
-        allowed_libraries = {"libpebrel_ghostty.so", "libpebrel_ssh.so", "libpebrel_voice.so", "libandroidx.graphics.path.so"}
+        allowed_libraries = {"libpebrel_ghostty.so", "libpebrel_ssh.so", "libpebrel_voice.so", "libandroidx.graphics.path.so", "libgojni.so"}
+        tailnet = json.loads(apk.read("assets/licenses/Tailscale/BUILD.json"))
+        if tailnet["tailscale"] != "v1.104.5" or not tailnet["modules"]:
+            raise ValueError("Missing pinned Tailscale provenance")
+        for module in tailnet["modules"]:
+            if not module["notices"]:
+                raise ValueError("Missing Go module license")
+            for notice in module["notices"]:
+                data = apk.read("assets/licenses/Tailscale/" + notice["path"])
+                if hashlib.sha256(data).hexdigest() != notice["sha256"]:
+                    raise ValueError("Tailscale license hash mismatch")
         for name in names:
             if name.endswith(".so") and (name.split("/")[-1] not in allowed_libraries or
                     name.split("/")[:2] not in [["lib", "arm64-v8a"], ["lib", "x86_64"]]):
                 raise ValueError(f"Unexpected native library in application: {name}")
         for abi, machine in (("arm64-v8a", 183), ("x86_64", 62)):
-            for library in ("libpebrel_ghostty.so", "libpebrel_ssh.so", "libpebrel_voice.so"):
+            for library in ("libpebrel_ghostty.so", "libpebrel_ssh.so", "libpebrel_voice.so", "libgojni.so"):
                 name = f"lib/{abi}/{library}"
                 payload = apk.read(name)
+                if library == "libgojni.so" and hashlib.sha256(payload).hexdigest() != tailnet["libraries"][f"jni/{abi}/{library}"]:
+                    raise ValueError("Tailscale native library differs from audited build")
                 if payload[:6] != b"\x7fELF\x02\x01" or struct.unpack_from("<H", payload, 18)[0] != machine:
                     raise ValueError(f"Wrong native ABI: {name}")
                 offset = struct.unpack_from("<Q", payload, 32)[0]

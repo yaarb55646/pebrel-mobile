@@ -327,7 +327,21 @@ fn parse_envelope_with_transport(bytes: &[u8], local_transport: bool) -> Option<
         .filter(|path| path.len() <= 4096 && !path.chars().any(char::is_control))
         .map(std::path::PathBuf::from)
         .filter(|path| path.is_absolute());
+    let pi_reader = (source == "pi")
+        .then(|| payload.get("pi_reader"))
+        .flatten()
+        .filter(|value| value.get("leaf").is_some())
+        .and_then(|value| serde_json::from_value::<super::PiReaderCursor>(value.clone()).ok())
+        .filter(|cursor| {
+            let valid = |s: &str| {
+                !s.is_empty()
+                    && s.len() <= 128
+                    && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+            };
+            valid(&cursor.branch) && cursor.leaf.as_deref().is_none_or(valid)
+        });
     Some(AiHookEvent {
+        pi_reader,
         codex_hooks,
         remote_process: None,
         remote_context: None,

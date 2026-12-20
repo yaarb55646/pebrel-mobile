@@ -22,12 +22,14 @@ class RelayTransport(
         check(!closed.get())
         val url = profile.url.replaceFirst("wss://", "https://").toHttpUrl().newBuilder()
             .encodedPath("/v${profile.version}/link").addQueryParameter("device", profile.device).addQueryParameter("role", "mobile").build()
+        TailnetSockets.awaitReady(url.host)
+        check(!closed.get())
         val request = Request.Builder().url(url).header("Authorization", "Bearer ${profile.token}").build()
         fun fail(kind: DesktopFailureKind, cause: Throwable? = null) {
             if (!closed.compareAndSet(false, true)) return
             // 故障诊断只记录异常类型和代码位置，不泄露配对凭据、URL 或远端正文。
             if (cause != null) {
-                android.util.Log.w("PebrelConnection", "$kind: ${cause.javaClass.name}\n" +
+                android.util.Log.w("PebrelConnection", "$kind: ${transportFailureTypes(cause)}\n" +
                     cause.stackTrace.take(8).joinToString("\n"))
             }
             link = null
@@ -35,7 +37,7 @@ class RelayTransport(
             disconnected(DesktopConnectionFailure(kind, cause))
             socket?.cancel()
         }
-        socket = client.newWebSocket(request, object : WebSocketListener() {
+        socket = TailnetSockets.client(client).newWebSocket(request, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
                 if (closed.get()) { webSocket.cancel(); return }
                 if (profile.version == 2) secure = SecureRelaySession(profile, { bytes ->

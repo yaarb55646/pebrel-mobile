@@ -57,6 +57,9 @@ fun CommandComposer(
     extraShortcuts: List<String> = emptyList(),
     customKeys: Boolean = onDirect != null,
     conversation: Boolean = false,
+    compactEditor: Boolean = false,
+    showContext: Boolean = false,
+    contextPercent: Double? = null,
     send: suspend (String) -> Boolean,
 ) {
     val drafts by repository.drafts.collectAsStateWithLifecycle()
@@ -88,7 +91,7 @@ fun CommandComposer(
     var toolsOpen by remember(id, direct) { mutableStateOf(false) }
     var undoDraft by remember(id) { mutableStateOf<String?>(null) }
 
-    val voice = rememberComposerVoice(id, enabled && !direct && !sending) { spoken ->
+    val voice = if (conversation) null else rememberComposerVoice(id, enabled && !direct && !sending) { spoken ->
         val next = appendVoiceDraft(repository.drafts.value[id].orEmpty(), spoken)
         voiceTooLong = next == null
         if (next != null) {
@@ -97,7 +100,8 @@ fun CommandComposer(
             repository.setDraft(id, next)
         }
     }
-    val voiceState by voice.state.collectAsStateWithLifecycle()
+    val voiceState = voice?.state?.collectAsStateWithLifecycle()?.value
+    val readingTools = conversation && (onAttach != null || undoDraft != null)
 
     fun updateDraft(value: String) {
         if (value != draft) undoDraft = draft
@@ -177,20 +181,26 @@ fun CommandComposer(
                         Modifier.fillMaxWidth().testTag("composer-editor")
                             .animateContentSize(motion.contentSizeSpec())
                             .glass(editorShape, GlassTier.Heavy, if (conversation) GlassLift.Floating else GlassLift.Raised)
-                            .border(2.dp, outline, editorShape)
-                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                            .border(if (conversation) 1.dp else 2.dp, outline, editorShape)
+                            .padding(horizontal = if (conversation) 4.dp else 10.dp,
+                                vertical = if (conversation) 0.dp else if (compactEditor) 4.dp else 8.dp),
                     ) {
                         Box(
                             Modifier.fillMaxWidth()
-                                .heightIn(min = 56.dp, max = if (editorExpanded) 208.dp else 96.dp),
+                                .heightIn(min = if (conversation) 48.dp else if (compactEditor) 40.dp else 56.dp,
+                                    max = if (editorExpanded) 208.dp else 96.dp),
                         ) {
                             BasicTextField(
                                 value = draft,
                                 onValueChange = { value -> if (value.length <= 8192) updateDraft(value) },
                                 modifier = Modifier.fillMaxWidth()
-                                    .heightIn(min = 48.dp, max = if (editorExpanded) 208.dp else 96.dp)
+                                    .heightIn(min = if (conversation) 48.dp else if (compactEditor) 40.dp else 48.dp,
+                                        max = if (editorExpanded) 208.dp else 96.dp)
                                     .focusRequester(focusRequester)
-                                    .padding(start = 6.dp, end = 42.dp, top = 12.dp, bottom = 14.dp),
+                                    .padding(start = if (readingTools) 48.dp else 6.dp,
+                                        end = if (!conversation) 42.dp else if (showContext) 96.dp else 48.dp,
+                                        top = if (conversation) 13.dp else if (compactEditor) 8.dp else 12.dp,
+                                        bottom = if (conversation) 14.dp else if (compactEditor) 8.dp else 14.dp),
                                 maxLines = if (editorExpanded) 8 else 3,
                                 interactionSource = editorInteractions,
                                 textStyle = TextStyle(
@@ -210,7 +220,32 @@ fun CommandComposer(
                                     inner()
                                 },
                             )
-                            ComposerIconButton(
+                            if (conversation) {
+                                if (readingTools) Box(Modifier.align(Alignment.BottomStart)) {
+                                    ComposerIconButton(R.drawable.ic_plus, stringResource(R.string.composer_tools),
+                                        busy = attachmentBusy, onClick = { toolsOpen = true })
+                                    DropdownMenu(toolsOpen, { toolsOpen = false }) {
+                                        onAttach?.let { attach -> DropdownMenuItem(
+                                            text = { Text(stringResource(R.string.composer_attach)) },
+                                            enabled = enabled && !attachmentBusy,
+                                            onClick = { toolsOpen = false; attach() }) }
+                                        if (undoDraft != null) DropdownMenuItem(
+                                            text = { Text(stringResource(R.string.composer_undo)) }, enabled = !sending,
+                                            onClick = {
+                                                toolsOpen = false
+                                                undoDraft?.let { repository.setDraft(id, it) }
+                                                undoDraft = null
+                                            })
+                                    }
+                                }
+                                Row(Modifier.align(Alignment.BottomEnd), verticalAlignment = Alignment.CenterVertically) {
+                                    if (showContext) key(id) { ContextGauge(contextPercent) }
+                                    ComposerIconButton(R.drawable.ic_send_up, stringResource(R.string.send),
+                                        enabled = enabled && !sending && draft.isNotBlank(), selected = true,
+                                        selectedContainer = colors.primary, circular = true, tint = colors.onPrimary,
+                                        onClick = ::requestSend)
+                                }
+                            } else ComposerIconButton(
                                 icon = if (editorExpanded) R.drawable.ic_down else R.drawable.ic_expand,
                                 label = stringResource(
                                     if (editorExpanded) R.string.composer_collapse_editor else R.string.composer_expand_editor,
@@ -220,7 +255,7 @@ fun CommandComposer(
                                 onClick = { editorExpanded = !editorExpanded },
                             )
                         }
-                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        if (!conversation) Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                             Box {
                                 ComposerIconButton(
                                     icon = R.drawable.ic_plus,
@@ -282,7 +317,7 @@ fun CommandComposer(
                                 },
                             )
                             Spacer(Modifier.weight(1f))
-                            ComposerVoiceButton(voice, voiceState, enabled && !sending)
+                            if (voice != null && voiceState != null) ComposerVoiceButton(voice, voiceState, enabled && !sending)
                             ComposerIconButton(
                                 icon = R.drawable.ic_send_up,
                                 label = stringResource(R.string.send),
@@ -294,7 +329,7 @@ fun CommandComposer(
                                 onClick = ::requestSend,
                             )
                         }
-                        if (keys && onKey != null) {
+                        if (!conversation && keys && onKey != null) {
                             ComposerShortcutRow(shortcuts, shortcutsEnabled, onKey, surface = false)
                         }
                     }
@@ -315,7 +350,7 @@ fun CommandComposer(
                         )
                     }
                 }
-                voiceState.error?.let { VoiceErrorText(it) }
+                voiceState?.error?.let { VoiceErrorText(it) }
                 if (voiceTooLong) {
                     Text(
                         stringResource(R.string.composer_voice_too_long),

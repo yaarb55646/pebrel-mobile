@@ -62,6 +62,7 @@ pub(super) fn dispatch_read(
         },
     };
     let current = source.identity.clone();
+    let pi_reader = source.pi_reader.clone();
     let (before, revision, dispatch) = (*before, revision.clone(), dispatch.clone());
     let work = cx.background_executor().spawn(async move {
         crate::assistant_answer::conversation::read(source, before, revision.as_deref())
@@ -69,6 +70,11 @@ pub(super) fn dispatch_read(
     cx.spawn(async move |cx| {
         let result = work.await.and_then(|page| {
             view.update(cx, |view, _| {
+                if current.kind == "pi"
+                    && view.runtime_conversation_source(&current)?.pi_reader != pi_reader
+                {
+                    return Err(ApiError::new("conversation_changed", "the Pi branch advanced"));
+                }
                 let mut result = view.runtime_conversation_status(&current)?;
                 result
                     .as_object_mut()

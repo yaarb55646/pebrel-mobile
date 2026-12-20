@@ -35,9 +35,11 @@ fun SettingsScreen(repository: SessionRepository, onBack: () -> Unit, onComputer
     val prefs by repository.display.state.collectAsStateWithLifecycle()
     val theme by repository.theme.collectAsStateWithLifecycle()
     val background by repository.backgroundActive.collectAsStateWithLifecycle()
+    val alwaysAwake by repository.background.alwaysAwake.collectAsStateWithLifecycle()
     val sessions by repository.sessions.collectAsStateWithLifecycle()
     val desktops by repository.desktops.collectAsStateWithLifecycle()
     val context = LocalContext.current
+    val tailnet by (context.applicationContext as PebrelApplication).tailnet.state.collectAsStateWithLifecycle()
     val motion = rememberPebrelMotion()
     fun open(destination: String) { direction = PebrelNavigationDirection.Forward; page = destination }
     fun back() {
@@ -48,7 +50,9 @@ fun SettingsScreen(repository: SessionRepository, onBack: () -> Unit, onComputer
     AnimatedContent(page, modifier = Modifier.fillMaxSize(),
         transitionSpec = { motion.pageTransition(direction) }, label = "settings_page") { route ->
         val title = when (route) {
+            "tailnet" -> R.string.tailnet_title
             "theme" -> R.string.theme_settings
+            "avatars" -> R.string.agent_avatars
             "font" -> R.string.terminal_font_and_size
             "cursor" -> R.string.terminal_cursor
             "gestures" -> R.string.terminal_gestures
@@ -65,10 +69,13 @@ fun SettingsScreen(repository: SessionRepository, onBack: () -> Unit, onComputer
                 .padding(top = padding.calculateTopPadding()).padding(horizontal = 22.dp, vertical = 8.dp)) {
                 when (route) {
                     "" -> {
-                        SettingsGroup(stringResource(R.string.raw_terminal)) {
+                        SettingsGroup(stringResource(R.string.appearance)) {
                             SettingsRow(R.drawable.ic_palette, stringResource(R.string.theme_settings),
                                 if (theme == "system") stringResource(R.string.follow_system) else theme) { open("theme") }
                             SettingDivider()
+                            SettingsRow(R.drawable.ic_palette, stringResource(R.string.agent_avatars)) { open("avatars") }
+                        }
+                        SettingsGroup(stringResource(R.string.raw_terminal)) {
                             SettingsRow(R.drawable.ic_font, stringResource(R.string.terminal_font_and_size),
                                 "${terminalFontLabel(prefs.fontFamily)} · ${prefs.fontSize}") { open("font") }
                             SettingDivider()
@@ -89,6 +96,8 @@ fun SettingsScreen(repository: SessionRepository, onBack: () -> Unit, onComputer
                         }
                         SettingsGroup(stringResource(R.string.connection_group)) {
                             SettingsRow(R.drawable.ic_monitor, stringResource(R.string.computers), onClick = onComputers)
+                            SettingDivider()
+                            SettingsRow(R.drawable.ic_cloud, stringResource(R.string.tailnet_title)) { open("tailnet") }
                         }
                         SettingsGroup(stringResource(R.string.background_title)) {
                             SettingsRow(R.drawable.ic_battery, stringResource(R.string.keep_background),
@@ -104,7 +113,9 @@ fun SettingsScreen(repository: SessionRepository, onBack: () -> Unit, onComputer
                             HelperText(stringResource(R.string.preview_version))
                         }
                     }
+                    "tailnet" -> TailnetSettings()
                     "theme" -> ThemeChoices(repository)
+                    "avatars" -> AgentAvatarSettings()
                     "font" -> {
                         PreviewPanel(prefs.fontSize)
                         SettingsGroup(stringResource(R.string.font_settings)) {
@@ -181,12 +192,18 @@ fun SettingsScreen(repository: SessionRepository, onBack: () -> Unit, onComputer
                         HelperText(stringResource(R.string.completion_boundary))
                     }
                     "keepalive" -> {
-                        val available = background || sessions.any { it.status in setOf("ready", "connecting") } ||
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Text(stringResource(R.string.power_always_awake), Modifier.weight(1f))
+                            Switch(alwaysAwake, repository.background::setAlwaysAwake)
+                        }
+                        HelperText(stringResource(R.string.power_policy_help))
+                        val available = background || tailnet.enabled || sessions.any { it.status in setOf("ready", "connecting") } ||
                             desktops.any { it.status in setOf("ready", "connecting") }
                         SettingsGroup(stringResource(R.string.background_title)) {
                             TogglePreference(stringResource(R.string.keep_background), background, available, onBackground)
                         }
                         HelperText(stringResource(R.string.background_boundary))
+                        BackgroundAccessSettings()
                     }
                     "notices" -> {
                         SettingsGroup(stringResource(R.string.notifications)) {

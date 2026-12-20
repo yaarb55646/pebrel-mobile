@@ -1,0 +1,11 @@
+<resources>
+    <string name="terminal_mode_guide">独立滚动设置指南</string>
+    <string name="terminal_mode_local_ready">当前终端提供普通历史。手机翻看时无需移动电脑画面；开启远程输入后，输入发送到电脑终端。</string>
+    <string name="terminal_mode_fullscreen">当前程序接管了全屏界面，手机目前只能取得它显示的画面。使用普通终端模式，可让输出成为可独立浏览的历史。</string>
+    <string name="terminal_mode_unknown">尚未收到当前滚动能力。连接成功后再检查；仅凭历史为空，不能判断程序采用哪种显示模式。</string>
+    <string name="terminal_mode_pi">Pi：在电脑的命令行中使用下方命令启动新会话。保留已有对话时，先等任务完成、记下会话 ID，再退出 Pi，在下方命令后追加 --session 和该 ID。显示参数仅对本次启动生效。</string>
+    <string name="terminal_mode_codex">Codex：在电脑的命令行中使用下方命令启动新会话。保留已有对话时，先等任务完成、记下会话 ID，再退出 Codex，运行 codex resume SESSION_ID --no-alt-screen，将 SESSION_ID 换成该 ID。显示参数仅对本次启动生效。</string>
+    <string name="terminal_mode_claude">Claude Code：任务完成后，在 Claude 输入框输入 /tui 查看参数。列出 classic 时使用下方命令（已在本机 2.1.336 核验）；若列出的是 default，则使用 /tui default。若提示重启界面，按提示操作并确认原对话已恢复。切回全屏使用 /tui fullscreen。</string>
+    <string name="terminal_mode_other">请查阅当前程序的帮助，寻找普通、内联或滚动历史模式。不能仅根据程序名称判断它当前采用哪种模式。</string>
+    <string name="terminal_mode_limits">复制只会将命令放进手机剪贴板。可浏览范围取决于电脑保留的历史，切换模式不一定补回更早的输出。验证时在手机上下翻动，并确认电脑画面保持原位。</string>
+</resources>

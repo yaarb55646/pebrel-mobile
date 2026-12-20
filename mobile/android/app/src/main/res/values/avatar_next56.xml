@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="agent_avatar_crop_title">Crop %1$s avatar</string>
+    <string name="agent_avatar_crop_instructions">Drag to reposition and pinch to zoom.</string>
+    <string name="agent_avatar_crop_preview">Avatar crop preview</string>
+    <string name="agent_avatar_crop_reset">Reset crop</string>
+</resources>

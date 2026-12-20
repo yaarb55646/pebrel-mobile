@@ -38,7 +38,7 @@ class MobileSessionVisualTest {
 
     @After fun closeTerminal() { terminal.finishIfRunning() }
 
-    @Test fun overviewKeepsPreviewCardsAndThemeHierarchy() {
+    @Test fun overviewKeepsSessionRowsAndThemeHierarchy() {
         val app = ApplicationProvider.getApplicationContext<PebrelApplication>()
         val pane = DesktopPane(1, 2, "Review mobile conversation", "/workspace/pebrel", "Claude Code", "running", 1)
         val desktop = DesktopWorkspace("test-pc", HostProfile("test-host", "Development Mac", "192.0.2.1", 22, "dev"),
@@ -48,18 +48,18 @@ class MobileSessionVisualTest {
         compose.setContent {
             view = LocalView.current
             PebrelTheme { Surface(Modifier.fillMaxSize().testTag("mobile-overview")) { Column {
-                HomeHeader({}, {})
-                HomeScreen(listOf(LocalSession("local-preview", "Build preview", "Local", terminal, "ready")),
-                    emptyList(), listOf(desktop), emptyList(),
-                    {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, onPane = { _, selected -> opened = selected.id })
+                TestHomeScreen(
+                    sessions = listOf(LocalSession("local-preview", "Build preview", "Local", terminal, "ready")),
+                    desktops = listOf(desktop), onPane = { _, selected -> opened = selected.id },
+                )
             } } }
         }
         for (theme in listOf("MintLight", "Paper", "Nord")) {
             compose.runOnIdle { app.sessions.selectTheme(theme) }
             compose.onNodeWithText(pane.title).assertIsDisplayed().performClick()
             assertEquals(2L, opened)
-            compose.onNodeWithText("$ cargo test\n24 tests passed\n~/workspace $").assertIsDisplayed()
-            save("overview-gallery-${theme.lowercase()}", "mobile-overview")
+            compose.onNodeWithText("Build preview").assertIsDisplayed()
+            save("overview-sessions-${theme.lowercase()}", "mobile-overview")
         }
     }
 

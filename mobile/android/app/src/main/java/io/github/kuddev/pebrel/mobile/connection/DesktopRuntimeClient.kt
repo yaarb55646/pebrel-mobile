@@ -34,6 +34,11 @@ class DesktopRuntimeClient(
     private var snapshotsActive = false
     private var liveInput: Boolean? = null
     private val closed = AtomicBoolean()
+    private val diagnostics = System.identityHashCode(this)
+    private fun trace(stage: String) {
+        if (stage !in setOf("probe_start", "probe_ok"))
+            android.util.Log.i("PebrelRuntime", "$stage link=$diagnostics elapsed=${android.os.SystemClock.elapsedRealtime()} lastRx=$lastReceivedAt")
+    }
     @Volatile private var lastReceivedAt = 0L
     val recentlyActive: Boolean get() = !closed.get() && lastReceivedAt != 0L &&
         android.os.SystemClock.elapsedRealtime() - lastReceivedAt < 10_000
@@ -60,6 +65,17 @@ class DesktopRuntimeClient(
     private val screenSync = DesktopScreenSync()
     private val screenReader = Mutex()
     suspend fun resetScreen() = screenReader.withLock { screenSync.reset() }
+
+    /** A bounded status read must not change viewport, history or the terminal delta cursor. */
+    suspend fun readPaneStatus(params: JSONObject): JSONObject {
+        if (screenUnsupported) return request("pane.read", params)
+        return try { request("pane.read", JSONObject(params.toString()).put("screen", true)) }
+        catch (failure: DesktopRpcFailure) {
+            if (failure.code != "invalid_params") throw failure
+            screenUnsupported = true
+            request("pane.read", params)
+        }
+    }
 
     suspend fun readPane(params: JSONObject): DesktopPaneRead = screenReader.withLock {
         if (screenUnsupported) return@withLock DesktopPaneRead(request("pane.read", params))
@@ -147,6 +163,14 @@ class DesktopRuntimeClient(
                 snapshotsActive = true
                 onSnapshot(checkNotNull(latestSnapshot))
             }
+            trace("subscribed")
+            scope.launch {
+                monitorRuntimeLiveness(
+                    probe = { request("runtime.describe"); Unit },
+                    needsProbe = { android.os.SystemClock.elapsedRealtime() - lastReceivedAt >= 55_000 },
+                    failed = { disconnect(it) }, trace = ::trace,
+                )
+            }
             return hello
         } catch (error: TimeoutCancellationException) {
             val failure = DesktopConnectionFailure(DesktopFailureKind.RUNTIME_UNAVAILABLE, error)
@@ -165,6 +189,8 @@ class DesktopRuntimeClient(
     suspend fun request(method: String, params: JSONObject = JSONObject()): JSONObject {
         return finishRequest(startRequest(method, params))
     }
+
+    suspend fun refreshSnapshot() { acceptSnapshot(request("runtime.snapshot")) }
 
     private fun acceptSnapshot(snapshot: JSONObject) = synchronized(snapshotLock) {
         val previous = latestSnapshot
@@ -185,16 +211,16 @@ class DesktopRuntimeClient(
     /** Send in wire order, without spending a network RTT before the next key.
      * The input owner bounds this pipeline and must cancel abandoned receipts.
      */
-    internal suspend fun dispatchInput(method: String, params: JSONObject): Deferred<Unit> {
+    internal suspend fun dispatchInput(method: String, params: JSONObject, beforeSend: (() -> Boolean)? = null): Deferred<Unit> {
         require(method == "pane.prompt" || method == "pane.send_key" ||
             method == "pane.scroll" && terminalScrollSupported)
-        val call = startRequest(method, params)
+        val call = startRequest(method, params, beforeSend)
         return scope.async(start = CoroutineStart.UNDISPATCHED) { finishRequest(call); Unit }
     }
 
     private data class Call(val id: String, val completion: CompletableDeferred<JSONObject>)
 
-    private suspend fun startRequest(method: String, params: JSONObject): Call {
+    private suspend fun startRequest(method: String, params: JSONObject, beforeSend: (() -> Boolean)? = null): Call {
         val id = sequence.incrementAndGet().toString()
         val completion = CompletableDeferred<JSONObject>()
         val frame = JSONObject().put("id", id).put("method", method).put("params", params)
@@ -203,6 +229,7 @@ class DesktopRuntimeClient(
             withContext(Dispatchers.IO) {
                 writer.withLock {
                     check(!closed.get() && pending.size < 16)
+                    if (beforeSend?.invoke() == false) throw DesktopRpcFailure("conversation_identity_changed")
                     pending[id] = completion
                     try {
                         transport.send(frame)
@@ -241,6 +268,7 @@ class DesktopRuntimeClient(
     private fun disconnect(error: Throwable?) {
         if (!closed.compareAndSet(false, true)) return
         val failure = DesktopConnectionFailure(if (error == null) DesktopFailureKind.DISCONNECTED else classifyDesktopFailure(error), error)
+        trace("disconnect_${failure.kind.name}")
         settle(failure)
         onDisconnected(failure.kind)
         scope.launch { try { transport.close() } finally { scope.cancel() } }
@@ -255,6 +283,7 @@ class DesktopRuntimeClient(
     }
     override fun close() {
         if (!closed.compareAndSet(false, true)) return
+        trace("closed")
         settle()
         transport.close()
         scope.cancel()

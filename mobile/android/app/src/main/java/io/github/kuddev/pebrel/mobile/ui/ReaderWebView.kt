@@ -7,6 +7,7 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.webkit.JavascriptInterface
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -25,23 +26,35 @@ import org.json.JSONObject
 import java.io.ByteArrayInputStream
 import io.github.kuddev.pebrel.mobile.R
 
-private val readerAssetFiles = setOf("reader/reader.css", "reader/highlight.min.js", "reader/reader.js",
+private val readerAssetFiles = setOf("reader/reader.css", "reader/highlight.min.js", "reader/reader.js", "reader/embedded.js",
     "reader/extensions.js", "reader/reader-compat.js", "reader/katex/katex.min.js", "reader/katex/katex.min.css", "reader/mermaid/mermaid.min.js")
-private val readerFontAsset = Regex("reader/katex/fonts/KaTeX_[A-Za-z-]+\\.woff2")
+private val readerFontAsset = Regex("reader/katex/fonts/KaTeX_[A-Za-z0-9-]+\\.woff2")
+internal fun isReaderAsset(asset: String): Boolean = asset in readerAssetFiles || readerFontAsset.matches(asset)
 
 private class ReaderView(context: android.content.Context) : WebView(context) {
     var readerReady = false
     var readerColors: ReaderColors? = null
 }
 
+/** The embedded document can report geometry only. Its token binds late callbacks to the loaded text. */
+internal class ReaderHeightBridge(private val accept: (String, Int) -> Unit) {
+    @JavascriptInterface fun report(token: String, height: Double) {
+        if (token.length <= 32 && height.isFinite() && height > 0 && height <= 1_000_000) {
+            accept(token, kotlin.math.ceil(height).toInt())
+        }
+    }
+}
+
 @Composable
 internal fun ReaderWebView(document: ReaderDocument, colors: ReaderColors, copied: Int?, copyLabel: String,
                            copiedLabel: String, heading: String?, onCopy: (Int) -> Unit,
-                           onLink: (String) -> Unit, modifier: Modifier = Modifier, followUpdates: Boolean = false) {
+                           onLink: (String) -> Unit, modifier: Modifier = Modifier, followUpdates: Boolean = false,
+                           onContentHeight: ((Int) -> Unit)? = null) {
     val currentCopy = rememberUpdatedState(onCopy)
     val currentLink = rememberUpdatedState(onLink)
     val currentDocument = rememberUpdatedState(document)
     val follow = rememberUpdatedState(followUpdates)
+    val heightCallback = rememberUpdatedState(onContentHeight)
     val textScale = LocalDensity.current.fontScale
     var pageLoading by remember { mutableStateOf(true) }
     Box(modifier) {
@@ -59,19 +72,27 @@ internal fun ReaderWebView(document: ReaderDocument, colors: ReaderColors, copie
                 settings.setSupportZoom(true)
                 settings.builtInZoomControls = true
                 settings.displayZoomControls = false
+                if (onContentHeight != null) {
+                    settings.setSupportZoom(false)
+                    isVerticalScrollBarEnabled = false
+                    addJavascriptInterface(ReaderHeightBridge { token, height ->
+                        post { if (readerReady && token == currentDocument.value.token) heightCallback.value?.invoke(height) }
+                    }, "PebrelGeometry")
+                }
                 webViewClient = object : WebViewClient() {
                     override fun onPageFinished(view: WebView, url: String) {
                         (view as ReaderView).readerReady = true
                         pageLoading = false
                         view.evaluateJavascript("window.pebrelSetReaderLabels(${JSONObject.quote(context.getString(R.string.reader_extension_error))},${JSONObject.quote(context.getString(R.string.reader_extension_loading))});", null)
                         if (follow.value) view.evaluateJavascript("window.pebrelRender(${JSONObject.quote(currentDocument.value.body)},true);", null)
+                        if (heightCallback.value != null) view.evaluateJavascript("window.pebrelReportSize && window.pebrelReportSize();", null)
                     }
                     override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse {
                         val uri = request.url
                         val asset = uri.path.orEmpty().removePrefix("/")
                         // 文档不拥有网络或本地文件权限；唯一可加载资源是 APK 中固定的阅读器资产。
                         if (uri.scheme == "https" && uri.host == "reader.pebrel.local" &&
-                            (asset in readerAssetFiles || readerFontAsset.matches(asset))) {
+                            isReaderAsset(asset)) {
                             val mime = when { asset.endsWith(".css") -> "text/css"; asset.endsWith(".woff2") -> "font/woff2"; else -> "application/javascript" }
                             return WebResourceResponse(mime, if (asset.endsWith(".woff2")) null else "UTF-8", context.assets.open(asset))
                         }
@@ -113,6 +134,8 @@ internal fun ReaderWebView(document: ReaderDocument, colors: ReaderColors, copie
                 view.evaluateJavascript("(function(){var h=document.getElementById($id);if(h)h.scrollIntoView();})();", null)
             }
         }, onRelease = { view ->
+            view.readerReady = false
+            view.removeJavascriptInterface("PebrelGeometry")
             view.stopLoading()
             view.destroy()
         })

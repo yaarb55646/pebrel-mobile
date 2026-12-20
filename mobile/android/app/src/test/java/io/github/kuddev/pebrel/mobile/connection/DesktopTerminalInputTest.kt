@@ -13,6 +13,28 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [28])
 class DesktopTerminalInputTest {
+    @Test fun closingTheWheelQueueDropsUnsentScrollingWithoutClosingTheKeyboardQueue() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val wheelCalls = mutableListOf<String>()
+        val keyboardCalls = mutableListOf<String>()
+        val receipts = mutableListOf<CompletableDeferred<Unit>>()
+        val wheel = DesktopTerminalInput({ _, _ -> error("unexpected sequential path") }, { true }, {}, {},
+            dispatch = { method, _ -> wheelCalls += method; CompletableDeferred<Unit>().also(receipts::add) },
+            remoteScrollSupported = true)
+        val keyboard = DesktopTerminalInput({ method, _ -> keyboardCalls += method }, { true }, {}, {})
+        try {
+            repeat(20) { assertTrue(wheel.scroll(1, 0, 0)) }
+            runCurrent()
+            assertEquals(8, wheelCalls.size)
+            wheel.close()
+            receipts.forEach { it.complete(Unit) }
+            runCurrent()
+            assertEquals("unsent wheel events must not drain after returning to browse", 8, wheelCalls.size)
+            assertTrue(keyboard.text("still typing"))
+            runCurrent()
+            assertEquals(listOf("pane.prompt"), keyboardCalls)
+        } finally { wheel.close(); keyboard.close(); Dispatchers.resetMain() }
+    }
     @Test fun scrollUsesTheOrderedInputQueueAndRechecksPermission() = runTest {
         Dispatchers.setMain(StandardTestDispatcher(testScheduler))
         var allowed = true

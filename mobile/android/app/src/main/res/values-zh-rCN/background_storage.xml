@@ -1,4 +1,9 @@
 <resources>
+    <string name="background_tailnet_active">正在后台保持 Tailscale 运行</string>
+    <string name="background_battery_exempt">Pebrel 已不受 Android 电池优化限制。</string>
+    <string name="background_battery_restricted">Android 电池优化可能在手机休眠时延迟连接和任务通知。</string>
+    <string name="background_battery_settings">打开电池优化设置</string>
+    <string name="background_oem_help">要及时接收通知，请在手机设置中允许 Pebrel 后台运行。部分手机还需允许自启动或后台高耗电。强行停止应用后，需要重新打开才能恢复通知。</string>
     <plurals name="background_live_sessions">
         <item quantity="one">%1$d 个活动会话</item>
         <item quantity="other">%1$d 个活动会话</item>

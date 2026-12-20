@@ -80,9 +80,11 @@ private val glassEffectScope: HazeEffectScope.() -> Unit = { inputScale = HazeIn
 internal fun Modifier.glassOverlaySource(state: HazeState?): Modifier = if (state == null) this else hazeSource(state)
 
 @Composable
-internal fun rememberGlassOverlay(): HazeState? {
+internal fun rememberGlassOverlay(sampleBackdrop: Boolean = true): HazeState? {
     val rendering = LocalGlassRendering.current
-    return remember(rendering) { if (rendering == GlassRendering.Blur) HazeState() else null }
+    return remember(rendering, sampleBackdrop) {
+        if (sampleBackdrop && rendering == GlassRendering.Blur) HazeState() else null
+    }
 }
 
 /**
@@ -171,10 +173,14 @@ internal fun GlassPage(
     topBar: @Composable () -> Unit = {},
     bottomBar: @Composable () -> Unit = {},
     floatingActionButton: @Composable () -> Unit = {},
+    /** WebView's GL functor cannot safely be replayed into a Haze offscreen surface on all GPUs. */
+    sampleBackdrop: Boolean = true,
     content: @Composable (padding: PaddingValues, source: Modifier) -> Unit,
 ) {
     val rendering = LocalGlassRendering.current
-    val state = remember(rendering) { if (rendering == GlassRendering.Blur) HazeState() else null }
+    val state = remember(rendering, sampleBackdrop) {
+        if (sampleBackdrop && rendering == GlassRendering.Blur) HazeState() else null
+    }
     val source = if (state == null) Modifier else Modifier.hazeSource(state)
     Scaffold(
         modifier,

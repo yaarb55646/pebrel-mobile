@@ -27,7 +27,7 @@
         <service android:name=".session.SessionService" android:exported="false"
             android:foregroundServiceType="specialUse" android:stopWithTask="false">
             <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
-                android:value="User-started interactive local PTY and direct SSH sessions, stopped explicitly by the user" />
+                android:value="User-enabled private Tailscale, paired computer notifications, local PTY and SSH sessions, stopped explicitly by the user" />
         </service>
     </application>
 </manifest>

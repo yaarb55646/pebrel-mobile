@@ -23,6 +23,7 @@ const MESSAGE_BYTES: usize = 48 * 1024;
 const OUTPUT_BYTES: usize = 128 * 1024;
 const MESSAGE_COUNT: usize = 160;
 
+mod pi;
 mod remote;
 
 pub(crate) enum Location {
@@ -35,6 +36,7 @@ pub(crate) struct Source {
     pub path: String,
     pub location: Location,
     pub cwd: String,
+    pub pi_reader: Option<crate::ai_hook::PiReaderCursor>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -48,6 +50,7 @@ pub(crate) struct Message {
     pub detail: Option<String>,
     pub complete: bool,
     pub truncated: bool,
+    pub error: bool,
     #[serde(skip)]
     paired: bool,
     #[serde(skip)]
@@ -67,6 +70,9 @@ pub(crate) fn read(
     before: Option<u64>,
     previous: Option<&str>,
 ) -> Result<Value, ApiError> {
+    if source.identity.kind == "pi" {
+        return pi::read(&source, before, previous);
+    }
     let capture = match &source.location {
         Location::Ssh(reader) => remote::capture(reader, &source.path, before)?,
         Location::Local(context) if context.wsl_distribution().is_some() => {
@@ -244,6 +250,15 @@ fn project(
             claude(&record, identity, &id, &mut messages, &mut calls)?;
         }
     }
+    Ok(limit_messages(messages, cursor, capture.end, truncated))
+}
+
+fn limit_messages(
+    mut messages: Vec<Message>,
+    cursor: Option<u64>,
+    end: u64,
+    mut truncated: bool,
+) -> (Vec<Message>, Option<u64>, bool) {
     let mut kept = 0;
     let mut first = messages.len();
     let length = messages.len();
@@ -266,7 +281,7 @@ fn project(
         cursor
     };
     messages.drain(..first);
-    Ok((messages, next.filter(|before| *before < capture.end), truncated))
+    (messages, next.filter(|before| *before < end), truncated)
 }
 
 fn trim(text: &mut String, maximum: usize) -> bool {
@@ -331,6 +346,7 @@ fn push_message(
         detail: None,
         complete: true,
         truncated: false,
+        error: false,
         paired: false,
         event,
     });
@@ -353,6 +369,7 @@ fn tool(
         detail: None,
         complete: false,
         truncated: false,
+        error: false,
         paired: false,
         event: false,
     });
@@ -377,6 +394,7 @@ fn result(
             detail: Some(output),
             complete: true,
             truncated: false,
+            error: false,
             paired: false,
             event: false,
         });

@@ -7,6 +7,27 @@ use super::{
 };
 
 #[test]
+fn pi_reader_cursor_is_bounded_and_requires_an_explicit_leaf() {
+    let parse = |source: &str, cursor: serde_json::Value| {
+        let payload =
+            serde_json::json!({"kind":"session-start", "session_id":"native", "pi_reader":cursor});
+        let wire = format!("nebula-hook/1 source={source} pane=7\n{payload}");
+        parse_remote_envelope(wire.as_bytes(), Some(7)).unwrap().pi_reader
+    };
+    let cursor = serde_json::json!({"branch":"generation-1","leaf":null});
+    assert_eq!(parse("pi", cursor.clone()).unwrap().leaf, None);
+    assert!(parse("omp", cursor).is_none());
+    for cursor in [
+        serde_json::json!({"branch":"generation-1"}),
+        serde_json::json!({"branch":"","leaf":null}),
+        serde_json::json!({"branch":"generation-1","leaf":"bad\nleaf"}),
+        serde_json::json!({"branch":"generation-1","leaf":"a".repeat(129)}),
+    ] {
+        assert!(parse("pi", cursor).is_none());
+    }
+}
+
+#[test]
 fn remote_envelope_uses_local_pane_identity() {
     let raw = b"nebula-hook/1 source=codex pane=999\n{\"type\":\"agent-turn-complete\",\"last-assistant-message\":\"done\"}";
     let event = parse_remote_envelope(raw, Some(7)).unwrap();

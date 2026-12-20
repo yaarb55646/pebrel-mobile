@@ -1,34 +1,42 @@
 package io.github.kuddev.pebrel.mobile.ui
 
-import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.ExperimentalAnimationApi
+import android.database.ContentObserver
+import android.os.Handler
+import android.os.Looper
+import android.provider.Settings
 import androidx.compose.animation.animateContentSize
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import io.github.kuddev.pebrel.mobile.PebrelApplication
 import io.github.kuddev.pebrel.mobile.R
 import io.github.kuddev.pebrel.mobile.connection.HostProfile
 import io.github.kuddev.pebrel.mobile.connection.endpointLabel
@@ -38,154 +46,165 @@ import io.github.kuddev.pebrel.mobile.connection.DesktopTab
 import io.github.kuddev.pebrel.mobile.session.DesktopWorkspace
 import io.github.kuddev.pebrel.mobile.session.LocalSession
 
-@Composable
-fun HomeHeader(onSettings: () -> Unit, onNotices: () -> Unit, showNotices: Boolean = true) {
-    Row(Modifier.fillMaxWidth().glassBar().height(60.dp).padding(horizontal = 17.dp),
-        verticalAlignment = Alignment.CenterVertically) {
-        Image(painterResource(R.drawable.ic_pebrel), null, Modifier.size(24.dp))
-        Text("Pebrel", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f).padding(start = 9.dp))
-        if (showNotices) GlyphButton(R.drawable.ic_bell, stringResource(R.string.notifications), onNotices)
-        GlyphButton(R.drawable.ic_settings, stringResource(R.string.settings), onSettings)
-    }
-}
-
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HomeScreen(
-    sessions: List<LocalSession>, hosts: List<HostProfile>, desktops: List<DesktopWorkspace>, relays: List<RelayProfile>,
-    onSession: (String) -> Unit, onSessions: () -> Unit, onHosts: () -> Unit, onLogin: (HostProfile) -> Unit,
-    onEditHost: (HostProfile) -> Unit, onDeleteHost: (HostProfile) -> Unit, onAddHost: () -> Unit,
-    onDesktop: (String) -> Unit, onRelay: (RelayProfile) -> Unit, onComputers: () -> Unit,
-    onAddRelay: () -> Unit, onLocal: () -> Unit, onDeployRelay: () -> Unit,
-    onPane: ((String, DesktopPane) -> Unit)? = null,
-    onTab: ((String, DesktopTab) -> Unit)? = null,
+    sessions: List<LocalSession>,
+    desktops: List<DesktopWorkspace>,
+    relays: List<RelayProfile>,
+    onSession: (String) -> Unit,
+    onDesktop: (String) -> Unit,
+    onRelay: (RelayProfile) -> Unit,
+    onAddRelay: () -> Unit,
+    onPane: (String, DesktopPane) -> Unit,
+    onTab: (String, DesktopTab) -> Unit,
+    onNewAgent: () -> Unit,
+    onSettings: () -> Unit = {},
+    onNotices: () -> Unit = {},
+    onTailnet: () -> Unit = {},
+    onComputers: () -> Unit = {},
+    onHosts: () -> Unit = {},
+    onLocal: () -> Unit = {},
+    onDeployRelay: () -> Unit = {},
     sheetOpen: Boolean = false,
-    header: @Composable () -> Unit = {},
 ) {
-    val empty = isHomeEmpty(sessions, hosts, desktops, relays)
-    val motion = rememberPebrelMotion()
-    var newConnection by rememberSaveable { mutableStateOf(false) }
-    // Sheets blur the live window, so a button left behind one would show through as a blot of its color.
-    val hidden = newConnection || sheetOpen
-    val button = animateFloatAsState(if (hidden) 0f else 1f, if (hidden) motion.tweenOrSnap(140) else motion.expandSpring(),
-        label = "new_connection_button")
-    val buttonGone by remember { derivedStateOf { button.value == 0f } }
-    GlassPage(topBar = header, floatingActionButton = {
-        if (!empty) NewConnectionButton(Modifier.graphicsLayer {
-            alpha = button.value.coerceIn(0f, 1f)
-            scaleX = .6f + .4f * button.value
-            scaleY = scaleX
-        }) { newConnection = true }
+    val cards = sessionCards(sessions, desktops).filter { it.local != null || it.pane != null || it.tab != null }
+    val computers = computerSummaries(desktops, relays)
+    val reconnecting = computers.any { it.status in setOf("connecting", "reconnecting") }
+    val offline = computers.singleOrNull()?.takeIf {
+        it.relay != null && it.status !in setOf("ready", "connecting", "reconnecting", "approval")
+    }
+    var details by rememberSaveable { mutableStateOf(false) }
+    var tools by rememberSaveable { mutableStateOf(false) }
+    GlassPage(topBar = {
+        HomeHeader(computers.any { it.status == "ready" }, reconnecting, { details = true },
+            onSettings, onNotices, { tools = true }, showNotices = cards.isNotEmpty() || computers.isNotEmpty())
+    }, floatingActionButton = {
+        if (!sheetOpen && !details && !tools) {
+            val label = stringResource(R.string.agent_create)
+            ExtendedFloatingActionButton(
+                onClick = onNewAgent,
+                modifier = Modifier.semantics { contentDescription = label },
+                icon = { Glyph(R.drawable.ic_plus, color = MaterialTheme.colorScheme.onPrimaryContainer) },
+                text = { Text(label) },
+            )
+        }
     }) { padding, source ->
-        if (empty) Box(Modifier.padding(top = padding.calculateTopPadding())) { EmptyHomeScreen(onAddRelay, onAddHost, onLocal) }
-        else HomeContent(sessions, hosts, desktops, relays, onSession, onSessions, onHosts, onLogin, onEditHost,
-            onDeleteHost, onDesktop, onRelay, onComputers, onAddRelay, onLocal, onPane, onTab,
-            Modifier.fillMaxSize().then(source), padding.calculateTopPadding())
-    }
-    if (newConnection && buttonGone) NewConnectionSheet(
-        onDismiss = { newConnection = false },
-        onComputer = onAddRelay,
-        onSshHost = onAddHost,
-        onLocal = onLocal,
-        onDeployRelay = onDeployRelay,
-    )
-}
-
-/** The page's one primary action: accent glass, lifted above the content it floats over. */
-@Composable
-private fun NewConnectionButton(modifier: Modifier, onClick: () -> Unit) {
-    val label = stringResource(R.string.new_connection)
-    Box(modifier.padding(end = 6.dp, bottom = 7.dp).size(58.dp)
-        .glass(CircleShape, lift = GlassLift.Floating, highlight = false, accent = MaterialTheme.colorScheme.primary)
-        .pressClickable(role = Role.Button, onClickLabel = label, onClick = onClick)
-        .semantics { contentDescription = label }, contentAlignment = Alignment.Center) {
-        Icon(painterResource(R.drawable.ic_plus), null, Modifier.size(27.dp), tint = MaterialTheme.colorScheme.onPrimary)
-    }
-}
-
-@OptIn(ExperimentalAnimationApi::class)
-@Composable
-private fun HomeContent(
-    sessions: List<LocalSession>, hosts: List<HostProfile>, desktops: List<DesktopWorkspace>, relays: List<RelayProfile>,
-    onSession: (String) -> Unit, onSessions: () -> Unit, onHosts: () -> Unit, onLogin: (HostProfile) -> Unit,
-    onEditHost: (HostProfile) -> Unit, onDeleteHost: (HostProfile) -> Unit, onDesktop: (String) -> Unit,
-    onRelay: (RelayProfile) -> Unit, onComputers: () -> Unit, onAddRelay: () -> Unit, onLocal: () -> Unit,
-    onPane: ((String, DesktopPane) -> Unit)?, onTab: ((String, DesktopTab) -> Unit)?, modifier: Modifier, top: Dp,
-) {
-    val motion = rememberPebrelMotion()
-    val cards = sessionCards(sessions, desktops)
-    BoxWithConstraints(Modifier.fillMaxSize()) {
-        val thumbnailWidth = ((maxWidth - 44.dp) * .45f).coerceAtLeast(133.dp)
-        // 按 fontScale 留高；大字号 sp 的非线性换算会让卡片高度不随小标签一起放大。
-        val thumbnailHeight = 180.dp * LocalDensity.current.fontScale.coerceAtLeast(1f)
-        LazyColumn(modifier, contentPadding = PaddingValues(start = 22.dp, end = 22.dp, top = top + 8.dp, bottom = 105.dp)) {
-            item {
-                GroupHeading(stringResource(R.string.sessions), cards.size, stringResource(R.string.all_sessions), onSessions)
-                Spacer(Modifier.height(8.dp))
-                AnimatedContent(
-                    targetState = cards,
-                    contentKey = { visibleSessions -> visibleSessions.map { it.key } },
-                    transitionSpec = { motion.collectionTransition() },
-                    label = "home_sessions",
-                ) { visibleSessions ->
-                    if (visibleSessions.isEmpty()) {
-                        Row(Modifier.fillMaxWidth().heightIn(min = 96.dp).animateContentSize(motion.contentSizeSpec())
-                            .workspaceFrame().padding(16.dp), verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                            WorkspaceSymbol { Glyph(R.drawable.ic_terminal, Modifier.size(22.dp)) }
-                            HelperText(stringResource(R.string.no_sessions))
-                        }
-                    } else LazyRow(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                        items(visibleSessions, key = { it.key }) { card ->
-                            val local = card.local
-                            val thumbnailModifier = Modifier.width(thumbnailWidth).height(thumbnailHeight)
-                            if (local != null) SessionThumbnail(local, thumbnailModifier) { onSession(local.id) }
-                            else DesktopSessionThumbnail(checkNotNull(card.desktop), card.pane, thumbnailModifier, card.tab) {
-                                if (card.tab != null && onTab != null) onTab.invoke(card.desktop.id, card.tab)
-                                else if (card.pane != null && onPane != null) onPane.invoke(card.desktop.id, card.pane)
-                                else onDesktop(card.desktop.id)
-                            }
+        val top = padding.calculateTopPadding()
+        if (cards.isEmpty() && computers.isEmpty()) {
+            Box(Modifier.fillMaxSize().then(source).padding(top = top)) { EmptyHomeScreen(onAddRelay) }
+        } else {
+            val list = rememberLazyListState()
+            val visibleKeys = remember(list) {
+                derivedStateOf { list.layoutInfo.visibleItemsInfo.mapTo(mutableSetOf()) { it.key } }
+            }
+            val animateTitles = rememberHomeTitleMotion() && !sheetOpen && !details && !tools
+            LazyColumn(
+                Modifier.fillMaxSize().then(source).testTag("home-session-list"),
+                state = list,
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = top + 8.dp, bottom = 100.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                if (reconnecting) item("reconnecting") {
+                    HelperText(stringResource(R.string.home_reconnecting), Modifier.padding(vertical = 6.dp))
+                }
+                if (offline != null) item("offline-computer") {
+                    NavigationRow(R.drawable.ic_monitor, offline.title, stringResource(R.string.home_reconnect)) {
+                        offline.relay?.let(onRelay)
+                    }
+                }
+                if (cards.isEmpty()) item("no-sessions") {
+                    HelperText(stringResource(R.string.no_sessions), Modifier.padding(vertical = 12.dp))
+                }
+                items(cards, key = { it.key }) { card ->
+                    HomeSessionRow(card, animateTitle = animateTitles && card.key in visibleKeys.value) {
+                        val computer = card.desktop
+                        when {
+                            card.local != null -> onSession(card.local.id)
+                            computer != null && card.pane != null -> onPane(computer.id, card.pane)
+                            computer != null && card.tab != null -> onTab(computer.id, card.tab)
                         }
                     }
                 }
             }
-            item {
-                Spacer(Modifier.height(22.dp))
-                GroupHeading(stringResource(R.string.ssh_hosts), action = stringResource(R.string.all_count, hosts.size), onAction = onHosts)
-                Spacer(Modifier.height(8.dp))
-            }
-            item {
-                AnimatedContent(
-                    targetState = hosts.take(2),
-                    contentKey = { visibleHosts -> visibleHosts.map { it.id } },
-                    transitionSpec = { motion.collectionTransition() },
-                    label = "home_hosts",
-                ) { visibleHosts ->
-                    Column(Modifier.animateContentSize(motion.contentSizeSpec())) {
-                        if (visibleHosts.isEmpty()) {
-                            HelperText(stringResource(R.string.no_hosts), Modifier.fillMaxWidth().workspaceFrame().padding(18.dp))
-                        } else {
-                            visibleHosts.forEach { host ->
-                                HostRow(host, { onLogin(host) }, { onEditHost(host) }, { onDeleteHost(host) })
-                            }
-                        }
+        }
+    }
+    if (details) {
+        val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        GlassSheet({ details = false }, sheet) {
+            Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp).padding(bottom = 16.dp)) {
+                Text(stringResource(R.string.computers), style = MaterialTheme.typography.titleMedium)
+                if (computers.isEmpty()) HelperText(stringResource(R.string.no_computers))
+                computers.forEach { computer ->
+                    NavigationRow(R.drawable.ic_monitor, computer.title, statusLabel(computer.status)) {
+                        details = false
+                        val profile = computer.relay
+                        if (profile == null) onDesktop(computer.id) else onRelay(profile)
                     }
                 }
+                TextButton({ details = false; onComputers() }) { Text(stringResource(R.string.computers)) }
+                val app = LocalContext.current.applicationContext as? PebrelApplication
+                val tailnet = app?.tailnet?.state?.collectAsStateWithLifecycle()?.value
+                val tailnetStatus = when (tailnet?.phase) {
+                    "running" -> R.string.tailnet_short_ready
+                    "starting" -> R.string.tailnet_short_starting
+                    "login" -> R.string.tailnet_login_needed
+                    "error", "network" -> R.string.tailnet_short_error
+                    else -> R.string.tailnet_short_off
+                }
+                NavigationRow(R.drawable.ic_cloud, stringResource(tailnetStatus)) { details = false; onTailnet() }
             }
-            item {
-                Spacer(Modifier.height(26.dp))
-                GroupHeading(stringResource(R.string.computers), action = stringResource(R.string.all), onAction = onComputers)
-                ComputerRows(desktops, relays, onDesktop, onRelay, onAddRelay)
-                Spacer(Modifier.height(22.dp))
-                NavigationRow(R.drawable.ic_terminal, stringResource(R.string.local_terminal), onClick = onLocal)
+        }
+    }
+    if (tools) {
+        val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        GlassSheet({ tools = false }, sheet) {
+            Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp).padding(bottom = 16.dp)) {
+                Text(stringResource(R.string.home_advanced_tools), style = MaterialTheme.typography.titleMedium)
+                NavigationRow(R.drawable.ic_phone, stringResource(R.string.local_terminal)) { tools = false; onLocal() }
+                NavigationRow(R.drawable.ic_server, stringResource(R.string.ssh_hosts)) { tools = false; onHosts() }
+                NavigationRow(R.drawable.ic_sliders, stringResource(R.string.new_deploy_relay)) { tools = false; onDeployRelay() }
             }
         }
     }
 }
 
-internal fun isHomeEmpty(sessions: List<LocalSession>, hosts: List<HostProfile>,
-                         desktops: List<DesktopWorkspace>, relays: List<RelayProfile>): Boolean =
-    // 暂时没有会话不代表首次使用；已保存的主机和电脑必须仍可打开。
-    sessions.isEmpty() && hosts.isEmpty() && relays.isEmpty() && desktops.none { it.hasConnected }
+@Composable
+private fun HomeHeader(
+    connected: Boolean,
+    reconnecting: Boolean,
+    onConnection: () -> Unit,
+    onSettings: () -> Unit,
+    onNotices: () -> Unit,
+    onAdvanced: () -> Unit,
+    showNotices: Boolean,
+) {
+    var menu by remember { mutableStateOf(false) }
+    Row(Modifier.fillMaxWidth().glassBar().height(60.dp).padding(start = 14.dp, end = 4.dp),
+        verticalAlignment = Alignment.CenterVertically) {
+        Image(painterResource(R.drawable.ic_pebrel), null, Modifier.size(24.dp))
+        Text("Pebrel", style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f).padding(start = 8.dp))
+        val status = stringResource(when {
+            connected -> R.string.home_connected
+            reconnecting -> R.string.state_connecting
+            else -> R.string.state_disconnected
+        })
+        SuggestionChip(onClick = onConnection, modifier = Modifier.widthIn(max = 126.dp), label = {
+            Text(status, style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }, icon = { HomeStatusDot(if (connected) "running" else "unknown") })
+        GlyphButton(R.drawable.ic_settings, stringResource(R.string.settings), onSettings)
+        Box {
+            GlyphButton(R.drawable.ic_more, stringResource(R.string.more_actions), { menu = true })
+            DropdownMenu(menu, { menu = false }) {
+                if (showNotices) DropdownMenuItem(text = { Text(stringResource(R.string.notifications)) },
+                    onClick = { menu = false; onNotices() })
+                DropdownMenuItem(text = { Text(stringResource(R.string.home_advanced_tools)) },
+                    onClick = { menu = false; onAdvanced() })
+            }
+        }
+    }
+}
 
 internal data class SessionCard(val key: String, val local: LocalSession? = null,
                                 val desktop: DesktopWorkspace? = null, val pane: DesktopPane? = null, val tab: DesktopTab? = null)
@@ -194,7 +213,10 @@ internal fun sessionCards(sessions: List<LocalSession>, desktops: List<DesktopWo
     sessions.forEach { add(SessionCard("local:${it.id}", local = it)) }
     desktops.filter { it.hasConnected }.forEach { computer ->
         if (computer.tabs.isNotEmpty()) computer.tabs.forEach { tab ->
-            add(SessionCard("pc:${computer.id}:${tab.key}", desktop = computer, pane = tab.primaryPane, tab = tab))
+            if (tab.panes.isEmpty()) add(SessionCard("pc:${computer.id}:${tab.key}", desktop = computer, tab = tab))
+            else tab.panes.forEach { pane ->
+                add(SessionCard("pc:${computer.id}:${tab.key}:${pane.id}", desktop = computer, pane = pane, tab = tab))
+            }
         }
         else if (computer.panes.isEmpty()) add(SessionCard("pc:${computer.id}", desktop = computer))
         else computer.panes.forEach { pane ->
@@ -204,70 +226,91 @@ internal fun sessionCards(sessions: List<LocalSession>, desktops: List<DesktopWo
 }
 
 @Composable
-private fun DesktopSessionThumbnail(desktop: DesktopWorkspace, pane: DesktopPane?, modifier: Modifier, tab: DesktopTab? = null, onClick: () -> Unit) {
-    val colors = MaterialTheme.colorScheme
-    val status = statusLabel(desktop.status)
-    Column(modifier.pressFeedbackFrame(onClick)) {
-        Column(Modifier.weight(1f).fillMaxWidth().background(colors.surfaceVariant.copy(alpha = .3f)).padding(10.dp)) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Glyph(tab?.let(::tabIcon) ?: R.drawable.ic_monitor, Modifier.size(14.dp))
-                Text("${desktop.transport} · $status", fontSize = 12.sp, lineHeight = 18.sp, color = colors.onSurfaceVariant,
-                    modifier = Modifier.weight(1f).padding(start = 6.dp), maxLines = 1, overflow = TextOverflow.Ellipsis)
-            }
-            Spacer(Modifier.height(10.dp))
-            Text(desktop.host.name, fontSize = 14.sp, lineHeight = 20.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            pane?.task?.takeIf(String::isNotBlank)?.let {
-                Text(it, fontSize = 12.sp, lineHeight = 18.sp, fontFamily = LocalTerminalFont.current, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            }
-            Text(tab?.file?.path ?: pane?.cwd.orEmpty(), fontSize = 12.sp, lineHeight = 18.sp, fontFamily = LocalTerminalFont.current, maxLines = 3,
-                color = colors.onSurfaceVariant, overflow = TextOverflow.Ellipsis)
+private fun rememberHomeTitleMotion(): Boolean {
+    val resolver = LocalContext.current.contentResolver
+    val animatorScale = Settings.Global.ANIMATOR_DURATION_SCALE
+    val animationsEnabled by produceState(true, resolver) {
+        fun refresh() { value = Settings.Global.getFloat(resolver, animatorScale, 1f) != 0f }
+        val observer = object : ContentObserver(Handler(Looper.getMainLooper())) {
+            override fun onChange(selfChange: Boolean) = refresh()
         }
-        Text(tab?.displayTitle ?: pane?.displayTitle ?: desktop.host.name, fontSize = 14.sp, lineHeight = 20.sp, fontWeight = FontWeight.Medium, maxLines = 1,
-            overflow = TextOverflow.Ellipsis, modifier = Modifier.fillMaxWidth().padding(horizontal = 11.dp, vertical = 9.dp))
+        resolver.registerContentObserver(Settings.Global.getUriFor(animatorScale), false, observer)
+        refresh()
+        awaitDispose { resolver.unregisterContentObserver(observer) }
+    }
+    val lifecycle by LocalLifecycleOwner.current.lifecycle.currentStateFlow.collectAsState()
+    return animationsEnabled && lifecycle.isAtLeast(Lifecycle.State.RESUMED) && LocalWindowInfo.current.isWindowFocused
+}
+
+@Composable
+private fun HomeSessionRow(card: SessionCard, animateTitle: Boolean, onClick: () -> Unit) {
+    val local = card.local
+    val desktop = card.desktop
+    val pane = card.pane
+    val kind = pane?.agent?.kind
+    val rawTitle = local?.title ?: pane?.displayTitle ?: card.tab?.displayTitle.orEmpty()
+    val title = remember(rawTitle) { rawTitle.lineSequence().joinToString(" ") }
+    val subtitle = when {
+        kind != null -> agentLabel(kind)
+        local != null && local.source == "Local" -> stringResource(R.string.local_device)
+        local != null -> local.source
+        else -> desktop?.host?.name.orEmpty()
+    }
+    val path = card.tab?.file?.path ?: pane?.cwd.orEmpty()
+    val status = local?.status ?: if (desktop?.status == "ready") pane?.state ?: "unknown" else desktop?.status ?: "unknown"
+    val statusText = if (status == "waiting_input") stringResource(R.string.home_waiting_input) else statusLabel(status)
+    Row(
+        Modifier.fillMaxWidth().pressFeedbackFrame(onClick).semantics { stateDescription = statusText }
+            .heightIn(min = 70.dp).padding(horizontal = 13.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Box(Modifier.size(39.dp)) {
+            AgentAvatar(kind, Modifier.size(36.dp))
+            Box(Modifier.align(Alignment.BottomEnd).background(MaterialTheme.colorScheme.surface, CircleShape).padding(2.dp)) {
+                HomeStatusDot(status)
+            }
+        }
+        Column(Modifier.weight(1f)) {
+            val titleStyle = MaterialTheme.typography.bodyLarge
+            val detailStyle = MaterialTheme.typography.bodySmall
+            val density = LocalDensity.current
+            val titleHeight = with(density) { titleStyle.lineHeight.toDp() }
+            val detailHeight = with(density) { detailStyle.lineHeight.toDp() }
+            val marquee = if (animateTitle) Modifier.basicMarquee(
+                iterations = 3, initialDelayMillis = 1_200, repeatDelayMillis = 1_400, velocity = 36.dp,
+            ) else Modifier
+            Text(
+                title, Modifier.fillMaxWidth().height(titleHeight).then(marquee),
+                style = titleStyle, fontWeight = FontWeight.Medium, softWrap = false,
+                maxLines = 1, overflow = TextOverflow.Ellipsis,
+            )
+            val colors = MaterialTheme.colorScheme
+            Text(subtitle, Modifier.height(detailHeight), style = detailStyle, color = colors.onSurfaceVariant,
+                maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (path.isBlank()) {
+                Spacer(Modifier.height(detailHeight))
+            } else {
+                Text(path, Modifier.height(detailHeight), style = detailStyle, color = colors.onSurfaceVariant,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        }
+        Glyph(R.drawable.ic_chevron, Modifier.size(14.dp))
     }
 }
 
 @Composable
-private fun SessionThumbnail(session: LocalSession, modifier: Modifier, onClick: () -> Unit) {
-    // One bounded capture when the gallery appears. No hidden terminal renderer or polling per card.
-    val preview = remember(session.id, session.status) {
-        session.terminal.previewText()
-    }
+private fun HomeStatusDot(status: String) {
     val colors = MaterialTheme.colorScheme
-    val source = if (session.source == "Local") stringResource(R.string.local_device) else session.source
-    val status = statusLabel(session.status)
-    Column(modifier.pressFeedbackFrame(onClick)) {
-        Column(Modifier.weight(1f).fillMaxWidth().background(colors.surfaceVariant.copy(alpha = .3f)).padding(10.dp)) {
-            Row(Modifier.fillMaxWidth().heightIn(min = 20.dp), verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.size(8.dp).semantics { stateDescription = status }, contentAlignment = Alignment.Center) {
-                    if (session.status == "connecting") CircularProgressIndicator(Modifier.size(8.dp), strokeWidth = 1.2.dp)
-                    else Box(Modifier.size(6.dp).background(when (session.status) {
-                        "ready", "finished" -> colors.tertiary
-                        "failed" -> colors.error
-                        else -> colors.onSurfaceVariant.copy(alpha = .6f)
-                    }, CircleShape))
-                }
-                Spacer(Modifier.width(8.dp))
-                Text(source, fontSize = 12.sp, lineHeight = 18.sp, color = colors.onSurfaceVariant,
-                    maxLines = 1, overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f).wrapContentWidth(Alignment.End)
-                        .background(colors.background.copy(alpha = .65f), RoundedCornerShape(50))
-                        .padding(horizontal = 7.dp, vertical = 3.dp))
-            }
-            Spacer(Modifier.height(5.dp))
-            session.foreground?.label?.takeIf(String::isNotEmpty)?.let {
-                Text(it, fontSize = 12.sp, lineHeight = 18.sp, fontFamily = LocalTerminalFont.current, maxLines = 1,
-                    overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(bottom = 3.dp))
-            }
-            Box(Modifier.weight(1f).fillMaxWidth()) {
-                if (preview.isBlank()) Glyph(R.drawable.ic_terminal, Modifier.align(Alignment.Center).size(22.dp))
-                else Text(preview, fontSize = 9.sp, lineHeight = 13.sp, fontFamily = LocalTerminalFont.current,
-                    color = colors.onSurfaceVariant, softWrap = false, maxLines = 6, overflow = TextOverflow.Clip)
-            }
-        }
-        Text(session.title, fontSize = 14.sp, lineHeight = 20.sp, fontWeight = FontWeight.Medium, maxLines = 1,
-            overflow = TextOverflow.Ellipsis, modifier = Modifier.fillMaxWidth().padding(horizontal = 11.dp, vertical = 9.dp))
+    val dark = colors.background.luminance() < .5f
+    val fill = when (status) {
+        "running" -> if (dark) Color(0xff69cc98) else Color(0xff198654)
+        "waiting_input", "attention" -> if (dark) Color(0xffefc058) else Color(0xff996300)
+        "failed" -> colors.error
+        "idle", "finished", "ready", "ended" -> colors.outline
+        else -> null
     }
+    val dot = Modifier.size(9.dp)
+    Box(if (fill == null) dot.border(1.5.dp, colors.outline, CircleShape) else dot.background(fill, CircleShape))
 }
 
 @Composable
@@ -345,7 +388,7 @@ private fun computerSummaries(desktops: List<DesktopWorkspace>, relays: List<Rel
     // A failed first attempt lives only on its connection page, not in the
     // user's computer library. Existing, previously connected PCs remain.
     desktops.filter { it.hasConnected || relays.any { profile -> profile.id == it.host.id } }.forEach { desktop ->
-        val retryProfile = if (desktop.status in setOf("ready", "connecting", "approval")) null
+        val retryProfile = if (desktop.status in setOf("ready", "connecting", "reconnecting", "approval")) null
             else relays.find { it.id == desktop.host.id }
         add(ComputerSummary(desktop.id, desktop.host.name, desktop.status, desktop.transport, desktop.host.address, retryProfile, desktop.host.icon))
     }

@@ -1,0 +1,10 @@
+<resources>
+    <string name="terminal_browse_local">手机独立滚动</string>
+    <string name="terminal_scroll_remote">控制电脑滚动</string>
+    <string name="terminal_scroll_options">滚动方式</string>
+    <string name="terminal_remote_active">正在控制电脑滚动 · 点此退出</string>
+    <string name="terminal_scroll_remote_hint">滑动将操作电脑上的程序，电脑画面也会变化。</string>
+    <string name="terminal_browse_application_hint">此全屏程序只提供当前画面；需要操作时，可选择“控制电脑滚动”。</string>
+    <string name="terminal_browse_unavailable">当前只能在手机浏览已收到的画面。</string>
+    <string name="terminal_history_failed">历史加载失败，已保留当前画面。</string>
+</resources>

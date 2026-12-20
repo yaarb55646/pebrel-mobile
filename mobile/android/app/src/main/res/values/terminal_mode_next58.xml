@@ -1,0 +1,11 @@
+<resources>
+    <string name="terminal_mode_guide">Independent scrolling setup</string>
+    <string name="terminal_mode_local_ready">This terminal provides ordinary history. Scroll on your phone without moving the computer. When remote input is enabled, typing goes to the computer terminal.</string>
+    <string name="terminal_mode_fullscreen">This application controls a full-screen view. The phone currently receives its visible screen. Use an ordinary terminal mode to make output available as independent history.</string>
+    <string name="terminal_mode_unknown">The current scrolling capability has not been received yet. Check again after the terminal connects; an empty history alone does not identify its display mode.</string>
+    <string name="terminal_mode_pi">Pi: start a new session with the command below in your computer’s shell. To keep a conversation, wait for it to finish, save its session ID, exit Pi, then append --session and that ID to the command. The display flag applies to that launch.</string>
+    <string name="terminal_mode_codex">Codex: start a new session with the command below in your computer’s shell. To keep a conversation, wait for it to finish, save its session ID, exit Codex, then run codex resume SESSION_ID --no-alt-screen, replacing SESSION_ID with that ID. The display flag applies to that launch.</string>
+    <string name="terminal_mode_claude">Claude Code: finish the current task, then enter /tui in Claude’s input. Use the command below when help lists classic (verified locally on 2.1.336); if it lists default, use /tui default. Follow any restart prompt and check the same conversation is restored. Switch back with /tui fullscreen.</string>
+    <string name="terminal_mode_other">Use this application’s own help to find an ordinary, inline or scrollback display mode. Its name does not establish which mode it is currently using.</string>
+    <string name="terminal_mode_limits">Copying only places the command on your phone’s clipboard. History is limited to what the computer retains; switching modes may not recover older output. To check the result, scroll on the phone while leaving the computer’s view in place.</string>
+</resources>

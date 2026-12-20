@@ -40,6 +40,70 @@ import java.io.File
 @Config(sdk = [28])
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class TerminalSnapshotViewTest {
+    @Test fun recreatedViewRestoresThePhysicalHistoryRowWithoutFollowingTheTail() {
+        val view = view(*Array(200) { row("abcd") }, height = 160)
+        view.frame = null
+        view.restoreViewport(io.github.kuddev.pebrel.terminal.TerminalViewport(120, 139, false))
+        view.frame = TerminalFrame(Array(200) { row("abcd") }, intArrayOf(4, 200, 0, 199, 0, background, red, 2),
+            history = TerminalHistory(100, 0, 1000, 980, 20, false))
+        val height = TerminalSnapshotView::class.java.getDeclaredField("cellHeight").apply { isAccessible = true }.getFloat(view)
+        val y = TerminalSnapshotView::class.java.getDeclaredField("offsetY").apply { isAccessible = true }.getFloat(view)
+        assertEquals(20 * height, y, .01f)
+        val following = TerminalSnapshotView::class.java.getDeclaredField("followOutput").apply { isAccessible = true }.getBoolean(view)
+        assertFalse(following)
+    }
+
+    @Test fun typingReturnsToLatestAfterBrowsingAgainWithTheCachedViewportReader() {
+        val view = view(*Array(200) { row("abcd") }, height = 160)
+        view.frame = TerminalFrame(Array(200) { row("abcd") }, intArrayOf(4, 200, 0, 199, 1, background, red, 2),
+            history = TerminalHistory(0, 0, 200, 180, 20, false))
+        val requests = mutableListOf<Long?>()
+        view.onHistoryPage = { requests += it }
+        view.onViewportChanged = { }
+        view.inputTarget = object : TerminalInputTarget {
+            override fun text(text: String) = true
+            override fun key(code: Int, modifiers: Int, action: Int, text: String, unshifted: Int) = true
+        }
+        view.showKeyboard()
+        assertEquals(listOf<Long?>(null), requests)
+        val down = eventTime
+        touch(view, down, MotionEvent.ACTION_DOWN, 20f to 20f)
+        touch(view, down, MotionEvent.ACTION_MOVE, 20f to 140f)
+        touch(view, down, MotionEvent.ACTION_CANCEL, 20f to 140f)
+        view.showKeyboard()
+        assertEquals("a second return after browsing is not a duplicate request", listOf<Long?>(null, null), requests)
+    }
+
+    @Test fun browsingNeverForwardsWheelUntilRemoteControlIsExplicitlyEnabled() {
+        val view = view(row("abcd"), height = 200)
+        val scrolls = mutableListOf<Int>()
+        view.scrollTarget = object : TerminalInputTarget {
+            override val supportsScroll = true
+            override fun scroll(lines: Int, column: Int, row: Int): Boolean { scrolls += lines; return true }
+            override fun text(text: String): Boolean = error("browsing must not type")
+            override fun key(code: Int, modifiers: Int, action: Int, text: String, unshifted: Int): Boolean = error("browsing must not type")
+        }
+        fun swipe() {
+            val down = eventTime
+            touch(view, down, MotionEvent.ACTION_DOWN, 10f to 20f)
+            touch(view, down, MotionEvent.ACTION_MOVE, 10f to 140f)
+            touch(view, down, MotionEvent.ACTION_UP, 10f to 170f)
+        }
+        swipe()
+        assertTrue("default browsing must not move the computer", scrolls.isEmpty())
+        view.remoteScrollEnabled = true
+        swipe()
+        assertTrue(scrolls.isNotEmpty())
+        view.remoteScrollEnabled = false
+        val count = scrolls.size
+        repeat(4) {
+            org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofMillis(16))
+            view.computeScroll()
+        }
+        swipe()
+        assertEquals("switching back revokes the current fling and later gestures", count, scrolls.size)
+    }
+
     @Test fun pagingKeepsTheSamePhysicalCellVisibleWithAndWithoutPhoneReflow() {
         for (wrapped in listOf(false, true)) {
             val view = view(*Array(200) { row("abcd") }, width = 39, height = 160)
@@ -140,6 +204,7 @@ class TerminalSnapshotViewTest {
 
     @Test fun remoteEdgeFlingStopsWhenItsInputOwnerIsRemoved() {
         val view = view(row("abcd"), height = 200)
+        view.remoteScrollEnabled = true
         val scrolls = mutableListOf<Int>()
         view.scrollTarget = object : TerminalInputTarget {
             override val supportsScroll = true
@@ -175,6 +240,7 @@ class TerminalSnapshotViewTest {
 
     @Test fun boundarySwipeForwardsWheelInComposerModeWithoutTypingOrResizing() {
         val view = view(row("abcd"), height = 200)
+        view.remoteScrollEnabled = true
         val original = view.frame
         val scrolls = mutableListOf<Triple<Int, Int, Int>>()
         view.scrollTarget = object : TerminalInputTarget {
@@ -210,6 +276,7 @@ class TerminalSnapshotViewTest {
 
     @Test fun reflowedAlternateScreenSwipeUsesOriginalCellsAndKeepsHistoryReadOnly() {
         val view = view(row("abcdefgh"), width = 39, height = 200)
+        view.remoteScrollEnabled = true
         view.frame = TerminalFrame(arrayOf(row("abcdefgh")),
             intArrayOf(8, 1, 0, 0, 0, background, red, 2),
             history = TerminalHistory(0, 0, 1, 0, 1, true))

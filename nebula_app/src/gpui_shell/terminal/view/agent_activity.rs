@@ -75,6 +75,17 @@ impl TerminalView {
             return false;
         }
         self.agent_activity.apply_hook(event);
+        if event.source == "pi" {
+            let next = event.session_id.clone().zip(event.pi_reader.clone());
+            if self.pi_reader.as_ref().map(|(id, cursor)| (id, &cursor.branch))
+                != next.as_ref().map(|(id, cursor)| (id, &cursor.branch))
+            {
+                self.ai_session_probe_epoch = self.ai_session_probe_epoch.wrapping_add(1);
+            }
+            self.pi_reader = next;
+        } else {
+            self.pi_reader = None;
+        }
         self.observe_agent_image_lifetime(event, cx);
         if matches!(
             event.kind,

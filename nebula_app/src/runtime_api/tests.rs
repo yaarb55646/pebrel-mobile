@@ -9,6 +9,34 @@ impl RuntimeHub {
 }
 
 #[test]
+fn pi_conversation_uses_the_same_identity_and_mutation_guards() {
+    for kind in ["pi", "unknown"] {
+        let request = |method: &str, extra: Value| {
+            let mut params = json!({"window_id":1,"pane_id":2,"identity":{"kind":kind,"session_id":"native-pi","epoch":3}});
+            params.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            ApiRequest::new("token".into(), method, params)
+        };
+        for (method, fields) in [
+            ("conversation.read", json!({})),
+            ("conversation.send", json!({"text":"explain this code"})),
+            ("conversation.key", json!({"key":"Ctrl+C"})),
+        ] {
+            assert_eq!(
+                RuntimeCommand::from_request(&request(method, fields)).is_ok(),
+                kind == "pi"
+            );
+        }
+        assert!(
+            RuntimeCommand::from_request(&request(
+                "conversation.send",
+                json!({"text":"explain", "identity":{"kind":kind,"session_id":"native-pi"}})
+            ))
+            .is_err()
+        );
+    }
+}
+
+#[test]
 fn conversation_mutations_require_current_identity_and_read_cannot_smuggle_input() {
     let identity = json!({"kind":"codex","session_id":"thread","epoch":3});
     let request = |method: &str, extra: Value| {

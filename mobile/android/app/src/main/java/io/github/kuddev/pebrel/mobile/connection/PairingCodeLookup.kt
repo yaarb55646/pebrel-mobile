@@ -27,7 +27,7 @@ internal object PairingCodeLookup {
 
     suspend fun redeem(computer: PairingComputer, code: String, base: OkHttpClient = client): RelayProfile {
         require(Regex("[0-9]{8}").matches(code))
-        val pinned = PinnedDesktopTls.client(base, computer.pin)
+        val pinned = PinnedDesktopTls.client(TailnetSockets.client(base), computer.pin)
         val request = Request.Builder().url(computer.address.newBuilder().encodedPath("/v2/pair").build()).build()
         try {
             return withTimeout(12_000) {

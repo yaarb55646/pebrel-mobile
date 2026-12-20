@@ -1,0 +1,23 @@
+<resources>
+    <string name="reader_search">Search conversation</string>
+    <string name="reader_search_input">Search loaded messages</string>
+    <string name="reader_search_scope">Search and share only loaded excerpts. Load older messages in the conversation to include them.</string>
+    <string name="reader_search_all">All</string>
+    <string name="reader_search_questions">Questions</string>
+    <string name="reader_search_errors">Errors</string>
+    <string name="reader_search_changes">Changes</string>
+    <string name="reader_search_empty">No matching loaded messages</string>
+    <string name="reader_search_truncated">This excerpt is truncated.</string>
+    <string name="reader_share_excerpt">Share excerpt</string>
+    <string name="reader_controls">Session controls</string>
+    <string name="reader_controls_questions">Questions and approvals</string>
+    <string name="reader_controls_messages">Messages and queue</string>
+    <string name="reader_controls_advanced">Advanced controls</string>
+    <string name="reader_controls_question_help">Answer using the current Agent’s terminal. Opening or closing this panel does not submit or cancel an answer.</string>
+    <string name="reader_controls_message_help">Send or edit queued messages in the current Agent’s terminal. Delivery timing and stop behavior depend on that Agent.</string>
+    <string name="reader_controls_advanced_help">Use the current Agent’s command menu for models, permissions, skills, usage and sessions. Only commands offered by that Agent are available.</string>
+    <string name="reader_controls_replaced">This connection or Agent session changed. Close this panel and refresh the conversation.</string>
+    <string name="reader_changes_preview">Preview changes</string>
+    <string name="reader_preview_scope">Current workspace changes, including edits from other sessions. Read-only preview.</string>
+    <string name="reader_search_missing">This message is no longer loaded. Search again.</string>
+</resources>

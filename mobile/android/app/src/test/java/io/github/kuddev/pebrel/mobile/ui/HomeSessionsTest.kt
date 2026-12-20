@@ -332,102 +332,79 @@ class HomeSessionsTest {
         entered.fill('\u0000')
     }
 
-    @Test fun connectedPcAppearsInSessionGalleryAndOpensExactPane() {
+    @Test fun connectedPcOpensExactPaneWithoutASeparateComputerSection() {
+        val context = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
         var opened = ""
-        compose.setContent { MaterialTheme { HomeScreen(
-            emptyList(), emptyList(), listOf(desktop), emptyList(), {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {},
-            onPane = { computer, target -> opened = "$computer:${target.window}:${target.id}" }) } }
+        compose.setContent { MaterialTheme {
+            val profile = RelayProfile("wss://relay.example.com", desktop.host.id, "token", desktop.host.name)
+            TestHomeScreen(desktops = listOf(desktop), relays = listOf(profile), onPane = { computer, target ->
+                opened = "$computer:${target.window}:${target.id}"
+            })
+        } }
+        compose.onNodeWithText(desktop.host.name).assertExists()
+        compose.onNodeWithText(context.getString(R.string.computers)).assertDoesNotExist()
+        compose.onNodeWithText(context.getString(R.string.home_reconnect)).assertDoesNotExist()
+        compose.onNodeWithText(context.getString(R.string.ssh_hosts)).assertDoesNotExist()
         compose.onNodeWithText("PC shell").assertIsDisplayed().performClick()
         compose.runOnIdle { assertEquals("pc:1:2", opened) }
     }
 
-    @Test fun plusOpensFourActionsAndDismissesBeforeRouting() {
+    @Test fun newAgentIsDirectAndConnectionToolsAreAvailableFromTheMenu() {
         val context = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
         val opened = mutableListOf<String>()
-        compose.setContent { MaterialTheme { HomeScreen(
-            sessions = emptyList(), hosts = listOf(desktop.host), desktops = emptyList(), relays = emptyList(),
-            onSession = {}, onSessions = {}, onHosts = {}, onLogin = {}, onEditHost = {}, onDeleteHost = {},
-            onAddHost = { opened += "ssh" }, onDesktop = {}, onRelay = {}, onComputers = {},
-            onAddRelay = { opened += "computer" }, onLocal = { opened += "local" }, onDeployRelay = { opened += "relay" },
-        ) } }
-        val actions = listOf(
-            io.github.kuddev.pebrel.mobile.R.string.computer_connect to "computer",
-            io.github.kuddev.pebrel.mobile.R.string.add_ssh to "ssh",
-            io.github.kuddev.pebrel.mobile.R.string.local_terminal to "local",
-            io.github.kuddev.pebrel.mobile.R.string.new_deploy_relay to "relay",
-        )
-        actions.forEachIndexed { index, (title, action) ->
-            compose.onNodeWithContentDescription(context.getString(io.github.kuddev.pebrel.mobile.R.string.new_connection)).performClick()
-            compose.onNodeWithText(context.getString(io.github.kuddev.pebrel.mobile.R.string.new_computer_hint)).assertIsDisplayed()
-            compose.runOnIdle { assertEquals(index, opened.size) }
-            compose.onNode(hasText(context.getString(title)) and
-                SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Button) and hasAnyAncestor(isDialog()))
-                .assertHeightIsAtLeast(48.dp)
-                // Robolectric 对独立 Dialog 的触摸注入不稳定；坐标点击另在 APK 上验证。
+        compose.setContent { MaterialTheme {
+            TestHomeScreen(onNewAgent = { opened += "agent" }, onHosts = { opened += "ssh" },
+                onLocal = { opened += "local" }, onDeployRelay = { opened += "relay" })
+        } }
+        compose.onNodeWithContentDescription(context.getString(R.string.agent_create))
+            .assertIsDisplayed().assertHeightIsAtLeast(48.dp).performClick()
+        compose.runOnIdle { assertEquals(listOf("agent"), opened) }
+        val actions = listOf(R.string.ssh_hosts to "ssh", R.string.local_terminal to "local", R.string.new_deploy_relay to "relay")
+        actions.forEach { (title, action) ->
+            compose.onNodeWithText(context.getString(title)).assertDoesNotExist()
+            compose.onNodeWithContentDescription(context.getString(R.string.more_actions)).performClick()
+            compose.onNodeWithText(context.getString(R.string.home_advanced_tools)).performClick()
+            compose.onNode(hasText(context.getString(title)) and hasAnyAncestor(isDialog())).assertHeightIsAtLeast(48.dp)
                 .performSemanticsAction(SemanticsActions.OnClick) { it() }
-            compose.waitUntil(timeoutMillis = 5_000) { opened.size == index + 1 }
             compose.runOnIdle { assertEquals(action, opened.last()) }
-            compose.onNodeWithText(context.getString(io.github.kuddev.pebrel.mobile.R.string.new_computer_hint)).assertDoesNotExist()
+            compose.onNodeWithText(context.getString(title)).assertDoesNotExist()
         }
-        compose.runOnIdle { assertEquals(listOf("computer", "ssh", "local", "relay"), opened) }
+        compose.runOnIdle { assertEquals(listOf("agent", "ssh", "local", "relay"), opened) }
     }
 
-    @Test fun emptyHomeHasThreeWorkingActionsWithoutEmptyGroupsOrDuplicateControls() {
+    @Test fun emptyHomeOffersPairingAndKeepsAdvancedToolsOffThePage() {
         val context = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
-        val opened = mutableListOf<String>()
-        val empty = isHomeEmpty(emptyList(), emptyList(), emptyList(), emptyList())
-        assertTrue(empty)
-        compose.setContent { MaterialTheme { Column {
-            HomeHeader({}, {}, showNotices = !empty)
-            HomeScreen(
-                sessions = emptyList(), hosts = emptyList(), desktops = emptyList(), relays = emptyList(),
-                onSession = {}, onSessions = {}, onHosts = {}, onLogin = {}, onEditHost = {}, onDeleteHost = {},
-                onAddHost = { opened += "ssh" }, onDesktop = {}, onRelay = {}, onComputers = {},
-                onAddRelay = { opened += "computer" }, onLocal = { opened += "local" }, onDeployRelay = {},
-            )
-        } } }
+        var paired = false
+        compose.setContent { MaterialTheme { TestHomeScreen(onAddRelay = { paired = true }) } }
         compose.onNodeWithText(context.getString(R.string.home_empty_title)).assertIsDisplayed()
         compose.onNodeWithText(context.getString(R.string.home_empty_hint)).assertIsDisplayed()
         compose.onNodeWithContentDescription(context.getString(R.string.settings)).assertIsDisplayed()
-        compose.onNodeWithContentDescription(context.getString(R.string.notifications)).assertDoesNotExist()
-        compose.onNodeWithContentDescription(context.getString(R.string.new_connection)).assertDoesNotExist()
-        listOf(R.string.sessions, R.string.ssh_hosts, R.string.computers, R.string.no_hosts, R.string.no_computers).forEach {
+        listOf(R.string.sessions, R.string.ssh_hosts, R.string.computers, R.string.local_terminal, R.string.no_computers).forEach {
             compose.onNodeWithText(context.getString(it)).assertDoesNotExist()
         }
-        listOf(R.string.computer_connect, R.string.add_ssh, R.string.home_open_local).forEach {
-            compose.onNodeWithText(context.getString(it)).performScrollTo().assertHeightIsAtLeast(48.dp).performClick()
-        }
-        compose.runOnIdle { assertEquals(listOf("computer", "ssh", "local"), opened) }
-    }
-
-    @Test fun savedHostWithoutSessionsKeepsItsEntryAndTheNewMenu() {
-        val context = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
-        var opened = ""
-        assertFalse(isHomeEmpty(emptyList(), listOf(desktop.host), emptyList(), emptyList()))
-        compose.setContent { MaterialTheme { HomeScreen(
-            sessions = emptyList(), hosts = listOf(desktop.host), desktops = emptyList(), relays = emptyList(),
-            onSession = {}, onSessions = {}, onHosts = {}, onLogin = { opened = it.id }, onEditHost = {}, onDeleteHost = {},
-            onAddHost = {}, onDesktop = {}, onRelay = {}, onComputers = {}, onAddRelay = {}, onLocal = {}, onDeployRelay = {},
-        ) } }
-        compose.onNodeWithText(context.getString(R.string.home_empty_title)).assertDoesNotExist()
-        compose.onNodeWithContentDescription(context.getString(R.string.new_connection)).assertIsDisplayed()
-        compose.onNodeWithText(desktop.host.name).performScrollTo().assertIsDisplayed().performClick()
-        compose.runOnIdle { assertEquals(desktop.host.id, opened) }
+        compose.onNodeWithText(context.getString(R.string.computer_connect)).performScrollTo().assertHeightIsAtLeast(48.dp).performClick()
+        compose.runOnIdle { assertTrue(paired) }
     }
 
     @Test fun savedOfflineComputerWithoutSessionsKeepsItsReconnectEntry() {
         val context = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
         val profile = RelayProfile("wss://relay.example.com", "computer", "token", "Saved computer")
         var opened: RelayProfile? = null
-        assertFalse(isHomeEmpty(emptyList(), emptyList(), emptyList(), listOf(profile)))
-        compose.setContent { MaterialTheme { HomeScreen(
-            sessions = emptyList(), hosts = emptyList(), desktops = emptyList(), relays = listOf(profile),
-            onSession = {}, onSessions = {}, onHosts = {}, onLogin = {}, onEditHost = {}, onDeleteHost = {},
-            onAddHost = {}, onDesktop = {}, onRelay = { opened = it }, onComputers = {}, onAddRelay = {}, onLocal = {}, onDeployRelay = {},
-        ) } }
+        compose.setContent { MaterialTheme { TestHomeScreen(relays = listOf(profile), onRelay = { opened = it }) } }
         compose.onNodeWithText(context.getString(R.string.home_empty_title)).assertDoesNotExist()
+        compose.onNodeWithText(context.getString(R.string.home_reconnect)).assertIsDisplayed()
         compose.onNodeWithText(profile.name).performScrollTo().assertIsDisplayed().performClick()
         compose.runOnIdle { assertSame(profile, opened) }
+    }
+
+    @Test fun reconnectingPaneDoesNotExposeCachedRunningStatus() {
+        val context = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
+        var computer by mutableStateOf(desktop.copy(panes = listOf(pane.copy(state = "running"))))
+        compose.setContent { MaterialTheme { TestHomeScreen(desktops = listOf(computer)) } }
+        val row = compose.onNodeWithText(pane.displayTitle)
+        row.assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, context.getString(R.string.state_running)))
+        compose.runOnIdle { computer = computer.copy(status = "reconnecting") }
+        row.assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, context.getString(R.string.desktop_reconnecting)))
     }
 
     // 行高依赖真实字体度量；legacy 图形模式的占位字形不代表设备布局。
@@ -490,47 +467,38 @@ class HomeSessionsTest {
         compose.runOnIdle { assertFalse(forgotten) }
     }
 
-    @Test fun emptyHomeActionsRemainReachableOnShortNarrowScreensWithLargeText() {
+    @Test fun emptyHomePairingRemainsReachableOnShortNarrowScreensWithLargeText() {
         val context = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
-        val opened = mutableListOf<String>()
+        var paired = false
         compose.setContent { MaterialTheme {
             CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, fontScale = 2f)) {
-                Box(Modifier.size(320.dp, 320.dp)) {
-                    EmptyHomeScreen({ opened += "computer" }, { opened += "ssh" }, { opened += "local" })
-                }
+                Box(Modifier.size(320.dp, 320.dp)) { EmptyHomeScreen { paired = true } }
             }
         } }
-        listOf(R.string.computer_connect, R.string.add_ssh, R.string.home_open_local).forEach {
-            compose.onNodeWithText(context.getString(it)).performScrollTo().assertIsDisplayed()
-                .assertHeightIsAtLeast(48.dp).performClick()
-        }
-        compose.runOnIdle { assertEquals(listOf("computer", "ssh", "local"), opened) }
+        compose.onNodeWithText(context.getString(R.string.computer_connect)).performScrollTo().assertIsDisplayed()
+            .assertHeightIsAtLeast(48.dp).performClick()
+        compose.runOnIdle { assertTrue(paired) }
     }
 
-    @Test fun sessionPreviewKeepsItsTitleAndMetadataVisibleAtLargeTextSizes() {
+    @Test fun sessionRowKeepsTitleAndDirectoryVisibleAtLargeTextSizes() {
         val cwd = "/workspace/project/src"
         compose.setContent { MaterialTheme {
             CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, fontScale = 2f)) {
                 Box(Modifier.size(320.dp, 480.dp)) {
-                    HomeScreen(
-                        emptyList(), emptyList(), listOf(desktop.copy(panes = listOf(pane.copy(cwd = cwd)))), emptyList(),
-                        {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {},
-                    )
+                    TestHomeScreen(desktops = listOf(desktop.copy(panes = listOf(pane.copy(cwd = cwd)))))
                 }
             }
         } }
-        compose.onNodeWithText(pane.title).assertHeightIsAtLeast(360.dp).assertWidthIsAtLeast(133.dp)
+        compose.onNodeWithText(pane.title).assertHeightIsAtLeast(70.dp).assertWidthIsAtLeast(285.dp)
         val path = compose.onNodeWithText(cwd, useUnmergedTree = true).assertIsDisplayed().getUnclippedBoundsInRoot()
         val title = compose.onNodeWithText(pane.title, useUnmergedTree = true).assertIsDisplayed().getUnclippedBoundsInRoot()
-        assertTrue(path.bottom <= title.top)
+        assertTrue(title.bottom <= path.top)
     }
 
     @Test fun disconnectedPcRemainsButFailedFirstAttemptDoesNotBecomeASession() {
         val cards = sessionCards(emptyList(), listOf(desktop.copy(status = "disconnected"),
             desktop.copy(id = "failed", status = "failed", hasConnected = false)))
         assertEquals(listOf("pc:pc:1:2"), cards.map { it.key })
-        assertFalse(isHomeEmpty(emptyList(), emptyList(), listOf(desktop.copy(status = "disconnected")), emptyList()))
-        assertTrue(isHomeEmpty(emptyList(), emptyList(), listOf(desktop.copy(status = "failed", hasConnected = false)), emptyList()))
     }
 
     @Test fun onboardingOffersTheThreeConnectionsAndAnExplicitSkip() {

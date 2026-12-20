@@ -39,14 +39,26 @@ data class DesktopWorkspace(val id: String, val host: HostProfile, val panes: Li
                             val connectionGeneration: Long = 0, val runtimeProcess: Long? = null,
                             val pairingApproval: DesktopPairingApproval? = null,
                             val tabs: List<DesktopTab> = emptyList(), val windows: List<Long> = emptyList())
+/** A recoverable interruption does not end a user-opened background session. */
+internal fun DesktopWorkspace.keepsSessionService(): Boolean =
+    status in setOf("ready", "connecting", "reconnecting", "approval") ||
+        (status == "disconnected" && hasConnected && relayProfile != null && DesktopReconnect.retryable(failure))
 data class TrustRequest(val ownerId: String, val host: HostProfile, val fingerprint: String, val answer: CompletableFuture<Boolean>)
 data class DesktopOutput(val target: String = "", val text: String = "", val loading: Boolean = false,
-                         val frame: io.github.kuddev.pebrel.terminal.TerminalFrame? = null)
+                         val frame: io.github.kuddev.pebrel.terminal.TerminalFrame? = null,
+                         val observation: String? = null, val historyLoading: Boolean = false, val historyFailed: Boolean = false,
+                         val readOwner: String = "", val viewport: io.github.kuddev.pebrel.terminal.TerminalViewport? = null)
+
+internal fun desktopOutputOwner(desktop: DesktopWorkspace, pane: DesktopPane, observation: String?): String =
+    "${desktop.id}:${pane.window}:${pane.id}:${desktop.runtimeProcess}:${desktop.connectionGeneration}:$observation"
 
 /** Application owns sessions; activities only attach views. Metadata never updates per cell. */
 class SessionRepository(private val context: Context,
+                        private val loadSavedRelays: () -> List<RelayProfile> = { RelayProfileStore(context).load() },
                         private val relayTransport: (RelayProfile) -> DesktopTransport = { RelayTransport(it) }) {
     val display = DisplayPreferences(context)
+    val background = BackgroundPreferences(context)
+    val agentDirectories = AgentDirectories(context)
     val shortcuts = ShortcutPreferences(context)
     private val main = Handler(Looper.getMainLooper())
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -65,6 +77,10 @@ class SessionRepository(private val context: Context,
     private val relayWrites = Mutex()
     private val savedRelays = MutableStateFlow<List<RelayProfile>>(emptyList())
     private val restoredRelayIds = mutableMapOf<String, String>()
+    private val loadedRelays = MutableStateFlow(false)
+    internal val savedRelaysLoaded = loadedRelays.asStateFlow()
+    private var restorationRequested = false
+    private val closedComputers = preferences.getStringSet("closed_computer_profiles", emptySet()).orEmpty().toMutableSet()
     val relays = savedRelays.asStateFlow()
     private val savedHosts = MutableStateFlow(loadHosts())
     val hosts = savedHosts.asStateFlow()
@@ -91,12 +107,16 @@ class SessionRepository(private val context: Context,
     private var readJob: Job? = null
     private var readGeneration = 0L
     private var desktopReader: DesktopReadScheduler? = null
-    private var desktopHistoryStart: Long? = null
-    private var desktopHistoryRevision = 0L
+    private var desktopHistoryReader: DesktopHistoryReader? = null
+    private var desktopHistoryOwner: Pair<DesktopRuntimeClient, String>? = null
+    private var desktopHistoryViewport: io.github.kuddev.pebrel.terminal.TerminalViewport? = null
     private val desktopClients = java.util.concurrent.ConcurrentHashMap<String, DesktopRuntimeClient>()
     private val desktopTransitions = mutableMapOf<String, DesktopTransitions>()
     private val desktopRoutes = mutableMapOf<String, RelayRouteAttempt>()
     private val conversationCache = ConversationCache()
+    internal val piConversationCache = ConversationCache()
+    internal val readerBookmarks = ReaderBookmarks()
+    internal val piInvitations = mutableMapOf<String, PiReaderInvitation>()
     private var activeGit: DesktopGit? = null
     @Volatile private var foreground = false
     private var lanDiscovery: PairingDiscovery? = null
@@ -105,7 +125,7 @@ class SessionRepository(private val context: Context,
     private val network = DesktopNetworkMonitor(context, ::networkChanged)
     private val reconnect = DesktopReconnect(scope) { id ->
         val current = computers.value.find { it.id == id }
-        if (foreground && current?.hasConnected == true && current.status != "ready" &&
+        if ((foreground || background.serviceAllowed && current?.keepsSessionService() == true) && current?.hasConnected == true && current.status != "ready" &&
             current.status !in setOf("connecting", "approval") && DesktopReconnect.retryable(current.failure)) {
             current.relayProfile?.let { connectRelay(it) }
         }
@@ -113,7 +133,8 @@ class SessionRepository(private val context: Context,
 
     fun foregroundChanged(value: Boolean) {
         foreground = value
-        reconnect.foreground(value)
+        android.util.Log.i("PebrelSession", "activity_visible=$value elapsed=${android.os.SystemClock.elapsedRealtime()}")
+        reconnect.foreground(value, keepAlive = background.serviceAllowed && computers.value.any { it.keepsSessionService() })
         resumeChecks.values.forEach(Job::cancel)
         resumeChecks.clear()
         refreshLanDiscovery()
@@ -122,6 +143,9 @@ class SessionRepository(private val context: Context,
             tmuxControls.values.toList().forEach { control -> scope.launch { runCatching { control.checkpoint() } } }
             return
         }
+        restoreSavedDesktops()
+        if ((context.applicationContext as? io.github.kuddev.pebrel.mobile.PebrelApplication)?.tailnet?.state?.value?.enabled == true &&
+            !backgroundActive.value) SessionService.ensureStarted(context)
         live.value.filter { it.status == "reconnecting" }.forEach { sshReconnect.schedule(it.id, immediate = true) }
         network.start()
         live.value.filter { it.host != null && it.hasConnected && it.status == "ready" }.forEach(::probeSshOnResume)
@@ -164,7 +188,8 @@ class SessionRepository(private val context: Context,
     }
 
     private fun refreshSshNetworkMonitor() {
-        if (foreground || live.value.any { it.host != null && it.status in setOf("ready", "connecting", "reconnecting") }) network.start()
+        if (foreground || computers.value.any { it.keepsSessionService() } ||
+            live.value.any { it.host != null && it.status in setOf("ready", "connecting", "reconnecting") }) network.start()
         else network.stop()
     }
 
@@ -178,7 +203,7 @@ class SessionRepository(private val context: Context,
                 probeSshOnResume(session, always = true)
             } else sshReconnect.schedule(session.id, immediate = true)
         }
-        if (!foreground) return
+        if (!foreground && (!background.serviceAllowed || computers.value.none { it.keepsSessionService() })) return
         // Desktop checks are replaced below; the SSH probes just started must keep running.
         val sshTabs = live.value.map { it.id }.toSet()
         resumeChecks.keys.filter { it !in sshTabs }.forEach { resumeChecks.remove(it)?.cancel() }
@@ -236,6 +261,30 @@ class SessionRepository(private val context: Context,
         return savedRelays.value.find { profile -> "relay:${profile.id}" == canonical ||
             profile.connectionRoutes().any { "relay:${it.legacyId}" == id } }?.let(::connectRelay)
     }
+
+    /** Restore existing pairings and subscriptions, never terminal input or Agent creation. */
+    internal fun restoreSavedDesktops() {
+        restorationRequested = true
+        if (!loadedRelays.value || !canRestoreSavedDesktops()) return
+        connectSavedDesktops()
+    }
+
+    private fun canRestoreSavedDesktops() = foreground || backgroundActive.value && background.serviceAllowed
+
+    private fun connectSavedDesktops() {
+        savedRelays.value.filter { profile ->
+            profile.id !in closedComputers && computers.value.none { it.host.id == profile.id }
+        }.forEach(::connectRelay)
+    }
+
+    /** The in-process network may become ready after the physical network callback. */
+    internal fun tailnetReady() {
+        if (!restorationRequested || !canRestoreSavedDesktops()) return
+        restoreSavedDesktops()
+        computers.value.filter { it.hasConnected && it.relayProfile != null &&
+            it.status !in setOf("ready", "connecting", "approval") && DesktopReconnect.retryable(it.failure)
+        }.forEach { reconnect.schedule(it.id, immediate = true) }
+    }
     private var renderOwner: String? = null
     private var renderToken: Any? = null
     private var redraw: (() -> Unit)? = null
@@ -263,16 +312,30 @@ class SessionRepository(private val context: Context,
         }
         scope.launch {
             relayWrites.withLock {
-                runCatching { relayStore.load() }.onSuccess { restored ->
+                runCatching { loadSavedRelays() }.onSuccess { restored ->
                     val unique = RelayProfile.latestByComputer(restored)
                     withContext(Dispatchers.Main) {
                         restored.flatMap { it.connectionRoutes() }.forEach { restoredRelayIds["relay:${it.legacyId}"] = "relay:${it.id}" }
                         savedRelays.value = RelayProfile.latestByComputer(unique + savedRelays.value)
+                        // Enroll restored work before exposing completion to the immediate service collector.
+                        if (restorationRequested && canRestoreSavedDesktops()) connectSavedDesktops()
+                        loadedRelays.value = true
                     }
                     // 迁移写盘失败也保留已经解密的可用记录，避免把存储错误变成重新扫码。
                     if (unique.size != restored.size) runCatching { relayStore.save(savedRelays.value) }
                         .onFailure { error.value = "relay_storage_failed" }
                 }.onFailure { error.value = "relay_storage_failed" }
+                withContext(Dispatchers.Main) { loadedRelays.value = true }
+            }
+        }
+        (context.applicationContext as? io.github.kuddev.pebrel.mobile.PebrelApplication)?.tailnet?.let { tailnet ->
+            scope.launch(Dispatchers.Main) {
+                var wasRunning = false
+                tailnet.state.collect { state ->
+                    val running = state.enabled && state.phase == "running"
+                    if (running && !wasRunning) tailnetReady()
+                    wasRunning = running
+                }
             }
         }
     }
@@ -650,7 +713,7 @@ class SessionRepository(private val context: Context,
         val entry = LocalSession(id, previous?.title ?: title, source, terminal, host = host, files = files,
             attachment = attachment, hasConnected = previous?.hasConnected == true, remote = previous?.remote)
         live.value = if (previous == null) live.value + entry else live.value.map { if (it.id == id) entry else it }
-        if (!backgroundActive.value) SessionService.ensureStarted(context)
+        if (foreground && !backgroundActive.value) SessionService.ensureStarted(context)
         terminal.start()
         terminalColors?.let { terminal.colors(it) }
         return id
@@ -701,11 +764,15 @@ class SessionRepository(private val context: Context,
     fun forgetRelay(profile: RelayProfile) {
         computers.value.filter { it.host.id == profile.id }.forEach { closeDesktop(it.id) }
         savedRelays.value = savedRelays.value.filterNot { it.id == profile.id }
+        if (closedComputers.remove(profile.id))
+            preferences.edit().putStringSet("closed_computer_profiles", closedComputers.toSet()).apply()
         desktopTransitions.remove("relay:${profile.id}")
         preferences.edit().remove("desktop_transitions_relay:${profile.id}").apply()
         persistRelays()
     }
     fun connectRelay(profile: RelayProfile): String {
+        if (closedComputers.remove(profile.id))
+            preferences.edit().putStringSet("closed_computer_profiles", closedComputers.toSet()).apply()
         val saved = savedRelays.value.find { it.id == profile.id }
         val attempt = RelayRouteAttempt.forProfile(profile, saved)
         return connectRelayRoute(checkNotNull(attempt.next()), attempt)
@@ -737,24 +804,38 @@ class SessionRepository(private val context: Context,
             else previous.copy(host = host, status = "connecting", allowInput = false, failure = null, pairingApproval = null,
                 connectionGeneration = previous.connectionGeneration + 1, transport = source, relayProfile = relayProfile)
         computers.value = if (previous == null) computers.value + entry else computers.value.map { if (it.id == id) entry else it }
+        reconnect.foreground(foreground, keepAlive = background.serviceAllowed)
+        refreshSshNetworkMonitor()
         refreshLanDiscovery()
-        SessionService.ensureStarted(context)
+        if (foreground && !backgroundActive.value) SessionService.ensureStarted(context)
         val transitions = desktopTransitions.getOrPut(id) {
             DesktopTransitions(if (relayProfile == null) null else
                 runCatching { preferences.getString("desktop_transitions_$id", null)?.let(::JSONObject) }.getOrNull())
         }
         val negotiatedInput = AtomicBoolean(false)
+        val observedSequences = java.util.concurrent.atomic.AtomicReference<List<Triple<Long, Long, Long>>>()
         lateinit var client: DesktopRuntimeClient
         client = DesktopRuntimeClient(transport, { snapshot ->
             val tabs = parseDesktopTabs(snapshot)
             val panes = tabs.flatMap { it.panes }
             val windows = snapshot.getJSONArray("windows").let { rows -> (0 until rows.length()).map { rows.getJSONObject(it).getLong("id") } }
+            // No titles, message text, session IDs, addresses or credentials in logs.
+            val sequences = panes.map { Triple(it.window, it.id, it.sequence) }
+            if (observedSequences.getAndSet(sequences) != sequences) {
+                android.util.Log.i("PebrelEvents", "snapshot_received process=${snapshot.optLong("process_id")} revision=${snapshot.optLong("revision")} panes=${panes.size}")
+                panes.take(16).forEach { pane ->
+                    val state = pane.state.takeIf { it in setOf("idle", "running", "finished", "failed", "waiting_input", "attention") } ?: "other"
+                    android.util.Log.i("PebrelEvents", "pane window=${pane.window} pane=${pane.id} seq=${pane.sequence} state=$state")
+                }
+            }
             main.post {
                 if (desktopClients[id] !== client) return@post
                 if (computers.value.none { it.id == id }) return@post
                 // 先核对连接代，再推进电脑的通知游标；旧连接不能吞掉新事件。
                 val revision = transitions.revision
                 val events = transitions.observe(snapshot)
+                if (revision != transitions.revision) android.util.Log.i("PebrelEvents",
+                    "snapshot_applied process=${snapshot.optLong("process_id")} notices=${events.size} visible=$foreground policy=${snapshot.optJSONObject("mobile_policy")?.optBoolean("notifications", true) != false}")
                 if (relayProfile != null && revision != transitions.revision) {
                     preferences.edit().putString("desktop_transitions_$id", transitions.checkpoint().toString()).apply()
                 }
@@ -829,28 +910,90 @@ class SessionRepository(private val context: Context,
         refreshLanDiscovery()
         stopIdleService()
     }
-    fun readDesktop(id: String, pane: DesktopPane) {
-        if (output.value.target == "$id:${pane.window}:${pane.id}") desktopReader?.refresh()
-    }
-    fun requestDesktopHistory(id: String, pane: DesktopPane, start: Long?) {
-        if (output.value.target != "$id:${pane.window}:${pane.id}" ||
-            desktopClients[id]?.terminalHistorySupported != true || start != null && start < 0) return
-        if (desktopHistoryStart == start) return
-        desktopHistoryStart = start
-        desktopHistoryRevision++
-        desktopReader?.refresh()
-    }
-    suspend fun watchDesktop(id: String, pane: DesktopPane) {
+    fun recheckDesktop(id: String) {
         val client = desktopClients[id] ?: return
+        scope.launch {
+            try { client.refreshSnapshot() }
+            catch (cancelled: CancellationException) { throw cancelled }
+            catch (_: Exception) { error.value = "desktop_disconnected" }
+        }
+    }
+
+    fun readDesktop(id: String, pane: DesktopPane) {
+        if (output.value.target == "$id:${pane.window}:${pane.id}") {
+            desktopReader?.refresh()
+            desktopHistoryReader?.refresh()
+        }
+    }
+    fun requestDesktopHistory(id: String, pane: DesktopPane, start: Long?, owner: String) {
+        if (output.value.target != "$id:${pane.window}:${pane.id}" ||
+            output.value.readOwner != owner || desktopHistoryOwner?.second != owner ||
+            desktopClients[id]?.terminalHistorySupported != true || start != null && start < 0) return
+        desktopHistoryViewport = start?.let { io.github.kuddev.pebrel.terminal.TerminalViewport(it, it + 19, false) }
+        desktopHistoryReader?.request(start)
+    }
+    fun desktopViewport(id: String, pane: DesktopPane, viewport: io.github.kuddev.pebrel.terminal.TerminalViewport, owner: String) {
+        if (output.value.target == "$id:${pane.window}:${pane.id}" &&
+            output.value.readOwner == owner && desktopHistoryOwner?.second == owner) {
+            desktopHistoryViewport = viewport
+            desktopHistoryReader?.viewport(viewport)
+        }
+    }
+    suspend fun watchDesktop(id: String, pane: DesktopPane, observation: String? = null) {
+        val client = desktopClients[id] ?: return
+        val workspace = computers.value.find { it.id == id } ?: return
+        val process = workspace.runtimeProcess
         val identity = "$id:${pane.window}:${pane.id}"
+        val historyIdentity = desktopOutputOwner(workspace, pane, observation)
+        val sameOwner = desktopHistoryOwner?.first === client && desktopHistoryOwner?.second == historyIdentity
+        if (!sameOwner) desktopHistoryViewport = null
+        desktopHistoryOwner = client to historyIdentity
         readJob?.cancel()
         val generation = ++readGeneration
         val reader = DesktopReadScheduler()
         desktopReader = reader
+        desktopHistoryReader = null
         readJob = currentCoroutineContext().job
-        if (output.value.target != identity) { desktopHistoryStart = null; desktopHistoryRevision++ }
-        output.value = if (output.value.target == identity) output.value else DesktopOutput(identity, loading = true)
+        output.value = if (sameOwner && output.value.readOwner == historyIdentity)
+            output.value.copy(observation = null, viewport = desktopHistoryViewport)
+            else DesktopOutput(identity, loading = true, readOwner = historyIdentity)
         try {
+            if (observation != null) client.resetScreen()
+            if (client.terminalHistorySupported) {
+                var sourceFrame: io.github.kuddev.pebrel.terminal.TerminalFrame? = null
+                lateinit var history: DesktopHistoryReader
+                history = DesktopHistoryReader(read = { start ->
+                    withContext(Dispatchers.IO) {
+                        val params = target(pane).put("lines", 100).put("screen_history",
+                            JSONObject().put("rows", 200).apply { start?.let { put("start", it) } })
+                        try {
+                            val read = client.readPane(params)
+                            if (read.screenChanged || sourceFrame == null) sourceFrame = read.response.optJSONObject("screen")?.let {
+                                decodeDesktopScreen(it, checkNotNull(terminalColors))
+                            }
+                            DesktopHistoryPage(read.response.optString("text"), sourceFrame)
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (error: Exception) {
+                            sourceFrame = null
+                            client.resetScreen()
+                            throw error
+                        }
+                    }
+                }, publish = { state ->
+                    if (generation == readGeneration && desktopClients[id] === client &&
+                        computers.value.any { it.id == id && it.runtimeProcess == process }) {
+                        val retained = output.value.takeIf { !state.validated && it.readOwner == historyIdentity }
+                        val frame = retained?.frame ?: state.frame
+                        output.value = DesktopOutput(identity, retained?.text ?: state.text, frame == null && state.loading,
+                            frame, observation.takeIf { state.validated }, state.loading, state.failed,
+                            historyIdentity, history.currentViewport)
+                    }
+                }, initialViewport = desktopHistoryViewport)
+                desktopHistoryReader = history
+                history.run()
+                return
+            }
             suspend fun publish(read: DesktopPaneRead) {
                 val previous = output.value
                 val next = withContext(Dispatchers.IO) {
@@ -858,7 +1001,7 @@ class SessionRepository(private val context: Context,
                     val frame = if (!read.screenChanged && previous.frame != null) previous.frame else response.optJSONObject("screen")?.let {
                         decodeDesktopScreen(it, checkNotNull(terminalColors))
                     }
-                    DesktopOutput(identity, response.optString("text"), frame = frame)
+                    DesktopOutput(identity, response.optString("text"), frame = frame, observation = observation, readOwner = historyIdentity)
                 }
                 currentCoroutineContext().ensureActive()
                 if (generation != readGeneration || desktopClients[id] !== client) throw CancellationException()
@@ -869,10 +1012,7 @@ class SessionRepository(private val context: Context,
             if (client.streamPane(target(pane).put("lines", 100), ::publish)) return
             reader.run {
                 val previous = output.value
-                val pageRevision = desktopHistoryRevision
                 val params = target(pane).put("lines", 100)
-                if (client.terminalHistorySupported) params.put("screen_history", JSONObject().put("rows", 200)
-                    .apply { desktopHistoryStart?.let { put("start", it) } })
                 val result = runCatching {
                     withContext(Dispatchers.IO) {
                         val read = client.readPane(params)
@@ -880,17 +1020,11 @@ class SessionRepository(private val context: Context,
                         val frame = if (!read.screenChanged && previous.frame != null) previous.frame else response.optJSONObject("screen")?.let {
                             decodeDesktopScreen(it, checkNotNull(terminalColors))
                         }
-                        DesktopOutput(identity, response.optString("text"), frame = frame)
+                        DesktopOutput(identity, response.optString("text"), frame = frame, observation = observation, readOwner = historyIdentity)
                     }
                 }
                 currentCoroutineContext().ensureActive()
                 if (generation != readGeneration || desktopClients[id] !== client) throw CancellationException()
-                // 新的阅读页请求已经取代旧请求，旧回包不得把手机拉回之前的页。
-                if (pageRevision != desktopHistoryRevision) {
-                    // 丢弃的回包已经推进解码基线；下一页须重建，不能复用仍在显示的旧帧。
-                    client.resetScreen()
-                    return@run false
-                }
                 val next = result.getOrNull() ?: previous.copy(loading = false)
                 output.value = next
                 if (result.isFailure) {
@@ -909,7 +1043,9 @@ class SessionRepository(private val context: Context,
         } finally {
             if (generation == readGeneration) {
                 desktopReader = null
+                desktopHistoryReader = null
                 readJob = null
+                output.value = output.value.copy(observation = null, viewport = desktopHistoryViewport)
             }
         }
     }
@@ -917,21 +1053,28 @@ class SessionRepository(private val context: Context,
         readGeneration++
         readJob?.cancel()
         desktopReader = null
+        desktopHistoryReader = null
         // 只保留最近一帧供页面重建，读取任务仍立即结束；主动关闭时释放它。
-        if (clearOutput) { output.value = DesktopOutput(); desktopHistoryStart = null; desktopHistoryRevision++ }
+        if (clearOutput) { output.value = DesktopOutput(); desktopHistoryOwner = null; desktopHistoryViewport = null }
+        else output.value = output.value.copy(observation = null, viewport = desktopHistoryViewport)
     }
-    fun desktopInput(id: String, pane: DesktopPane): DesktopTerminalInput {
+    fun desktopInput(id: String, pane: DesktopPane, readerTarget: ReaderTerminalTarget? = null,
+                     observation: String? = null): DesktopTerminalInput {
         val client = desktopClients[id]
+        fun active() = client != null && desktopClients[id] === client &&
+            computers.value.any { it.id == id && it.allowInput && it.status == "ready" &&
+                (readerTarget == null || readerTarget.canInput(it)) } &&
+            (observation == null || output.value.observation == observation)
         return DesktopTerminalInput(
             request = { method, params ->
                 checkNotNull(client).request(method, params.put("window_id", pane.window).put("pane_id", pane.id))
             },
-            active = { client != null && desktopClients[id] === client &&
-                computers.value.any { it.id == id && it.allowInput && it.status == "ready" } },
+            active = ::active,
             onAccepted = { if (output.value.target == "$id:${pane.window}:${pane.id}") readDesktop(id, pane) },
             onRejected = { uncertain -> error.value = if (uncertain) "delivery_unknown" else "input_rejected" },
             dispatch = { method, params ->
-                checkNotNull(client).dispatchInput(method, params.put("window_id", pane.window).put("pane_id", pane.id))
+                checkNotNull(client).dispatchInput(method, params.put("window_id", pane.window).put("pane_id", pane.id),
+                    if (readerTarget == null) null else ::active)
             },
             remoteScrollSupported = client?.terminalScrollSupported == true,
         )
@@ -953,11 +1096,49 @@ class SessionRepository(private val context: Context,
             })
     }
 
+    fun agentLauncher(id: String): DesktopAgentLauncher {
+        val client = desktopClients[id]
+        val owner = computers.value.find { it.id == id }
+        fun check() {
+            val current = computers.value.find { it.id == id }
+            if (client == null || desktopClients[id] !== client || current?.status != "ready") throw DesktopRpcFailure("desktop_disconnected")
+            if (owner == null || owner.runtimeProcess != current.runtimeProcess || owner.connectionGeneration != current.connectionGeneration)
+                throw DesktopRpcFailure("desktop_session_changed")
+            if (!current.allowInput) throw DesktopRpcFailure("input_not_authorized")
+        }
+        return DesktopAgentLauncher(request = { method, params ->
+            check()
+            checkNotNull(client).request(method, params).also { check() }
+        }, tabs = desktopTabs(id))
+    }
+
+    /** Foreground reader observation only. It grants no terminal input lease. */
+    suspend fun readerStatus(target: ReaderTerminalTarget): ReaderStatus {
+        val client = desktopClients[target.desktop]
+        fun valid() = client != null && desktopClients[target.desktop] === client &&
+            target.matches(computers.value.find { it.id == target.desktop })
+        if (!valid()) throw DesktopRpcFailure("conversation_identity_changed")
+        val params = JSONObject().put("window_id", target.window).put("pane_id", target.pane)
+            .put("lines", 40)
+        val response = checkNotNull(client).readPaneStatus(params)
+        if (!valid()) throw DesktopRpcFailure("conversation_identity_changed")
+        return parseReaderStatus(target.kind, response.optString("text"), readerRedLines(response.optJSONObject("screen")))
+    }
+
     fun desktopConversation(id: String, pane: DesktopPane, identity: ConversationIdentity): DesktopConversation {
         val client = desktopClients[id]
         val owner = computers.value.find { it.id == id }
         val key = "$id:${owner?.runtimeProcess}:${pane.window}:${pane.id}:${identity.kind}:${identity.session}"
-        return DesktopConversation(identity, key, conversationCache,
+        val captured = owner?.let { ReaderTerminalTarget.capture(it, pane) }
+        return DesktopConversation(identity, key, conversationCache, readActivity = false,
+            supplement = captured?.let { target -> { expected, text ->
+                fun active() = desktopClients[id] === client && target.canInput(computers.value.find { it.id == id })
+                sendReaderSupplement(expected, text, ::active,
+                    request = { method, params -> checkNotNull(client).request(method,
+                        params.put("window_id", pane.window).put("pane_id", pane.id)) },
+                    dispatch = { method, params, check -> checkNotNull(client).dispatchInput(method,
+                        params.put("window_id", pane.window).put("pane_id", pane.id), check).await() })
+            } },
             request = { method, params -> checkNotNull(client).request(method, params.put("window_id", pane.window).put("pane_id", pane.id)) },
             availability = { write ->
                 val current = computers.value.find { it.id == id }
@@ -973,19 +1154,20 @@ class SessionRepository(private val context: Context,
             })
     }
 
-    fun desktopGit(target: DesktopGitTarget): DesktopGit {
-        activeGit?.takeIf { it.target == target }?.let { return it }
+    fun desktopGit(target: DesktopGitTarget, previewScope: CoroutineScope? = null): DesktopGit {
+        if (previewScope == null) activeGit?.takeIf { it.target == target }?.let { return it }
         val client = desktopClients[target.desktop]
-        return DesktopGit(target, scope,
+        return DesktopGit(target, previewScope ?: scope,
             request = { method, params -> checkNotNull(client).request(method, params) },
             availability = { write ->
-                if (client == null || desktopClients[target.desktop] !== client) "git_disconnected"
+                if (write && previewScope != null) "input_not_authorized"
+                else if (client == null || desktopClients[target.desktop] !== client) "git_disconnected"
                 else target.availability(computers.value.find { it.id == target.desktop }, write)
             },
             committed = { sent ->
                 main.post { if (drafts.value[target.draftKey] == sent) drafts.value = drafts.value - target.draftKey }
             },
-        ).also { activeGit = it }
+        ).also { if (previewScope == null) activeGit = it }
     }
     suspend fun sendDesktop(id: String, pane: DesktopPane, text: String): Boolean {
         if (computers.value.none { it.id == id && it.allowInput && it.status == "ready" }) return false
@@ -1051,6 +1233,11 @@ class SessionRepository(private val context: Context,
         return SshConversation(kind, chat) { live.value.find { it.id == id && it.status == "ready" }?.terminal }
     }
     fun closeAll() {
+        piInvitations.clear()
+        piConversationCache.clear()
+        conversationCache.clear()
+        readerBookmarks.clear()
+        restorationRequested = false
         sshReconnect.clear()
         sshRetryJobs.values.forEach(Job::cancel); sshRetryJobs.clear()
         liveCredentials.clear()
@@ -1079,6 +1266,11 @@ class SessionRepository(private val context: Context,
         stopIdleService()
     }
     fun closeDesktop(id: String) {
+        piInvitations.clear()
+        computers.value.find { it.id == id }?.relayProfile?.id?.let { profileId ->
+            closedComputers.add(profileId)
+            preferences.edit().putStringSet("closed_computer_profiles", closedComputers.toSet()).apply()
+        }
         desktopTransitions.remove(id)
         desktopRoutes.remove(id)
         if (activeGit?.target?.desktop == id) activeGit = null
@@ -1097,8 +1289,10 @@ class SessionRepository(private val context: Context,
     }
     private fun stopIdleService() {
         if (live.value.none { it.status in setOf("ready", "connecting", "reconnecting") } &&
-            computers.value.none { it.status in setOf("ready", "connecting", "approval") }) {
+            computers.value.none { it.keepsSessionService() } &&
+            (context.applicationContext as? io.github.kuddev.pebrel.mobile.PebrelApplication)?.tailnet?.state?.value?.enabled != true) {
             context.stopService(android.content.Intent(context, SessionService::class.java))
         }
+        refreshSshNetworkMonitor()
     }
 }

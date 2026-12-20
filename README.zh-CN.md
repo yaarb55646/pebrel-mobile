@@ -1,3 +1,5 @@
+> 以下为上游 Pebrel 桌面项目的原版说明。本仓库的 Android 衍生版请看 [Pebrel Mobile](README.md) 和[移动端改动](MOBILE-CHANGES.md)。
+
 <p align="center">
   <img src="extra/logo/nebula.png" alt="Pebrel 钛银图标" width="148" height="148" />
 </p>

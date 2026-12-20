@@ -10,7 +10,9 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.rememberOverscrollEffect
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.DisableSelection
@@ -34,7 +36,6 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
@@ -47,6 +48,7 @@ import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.kuddev.pebrel.mobile.R
+import io.github.kuddev.pebrel.mobile.connection.ReaderCompletion
 
 /** What timeline rows may do; the screen owns transport, clipboard and navigation. */
 @Stable
@@ -71,24 +73,122 @@ internal fun ChatTimeline(
     onOlder: () -> Unit,
     actions: ChatActions,
     modifier: Modifier = Modifier,
+    compact: Boolean = false,
+    questionInComposer: Boolean = false,
+    runState: String = "unknown",
+    focusedMessage: String? = null,
+    focusRequest: Int = 0,
+    agentKind: String = agentName.lowercase(),
+    summaries: Map<String, ReaderCompletion> = emptyMap(),
+    olderLoading: Boolean = false,
+    historyNotice: String? = null,
+    hasNewer: Boolean = false,
+    restoreKey: String? = null,
+    restoreOffset: Int = 0,
+    onRestored: () -> Unit = {},
 ) {
+    val displayed = remember(items, compact, runState, focusedMessage) {
+        revealConversationItem(if (compact) groupPiTools(groupPiProcesses(items, runState)) else items, focusedMessage)
+    }
+    LaunchedEffect(restoreKey, displayed) {
+        if (restoreKey != null && displayed.isNotEmpty()) {
+            val extra = (if (hasOlder) 1 else 0) + (if (hasNewer) 1 else 0)
+            val position = displayed.indexOfFirst { item -> item.key == restoreKey ||
+                item is ChatItem.Process && item.items.any { it.key == restoreKey } ||
+                item is ChatItem.Tools && item.tools.any { it.key == restoreKey } }
+            val index = when {
+                restoreKey == "older" && hasOlder -> 0
+                restoreKey == "history-window" && hasNewer -> if (hasOlder) 1 else 0
+                position >= 0 -> position + extra
+                else -> extra
+            }
+            listState.scrollToItem(index, restoreOffset)
+            onRestored()
+        }
+    }
+    LaunchedEffect(focusRequest) {
+        if (focusRequest > 0) {
+            val index = displayed.indexOfFirst { it.key == focusedMessage }
+            if (index >= 0) listState.scrollToItem(index + (if (hasOlder) 1 else 0) + (if (hasNewer) 1 else 0))
+        }
+    }
+    // Android's edge stretch records the list into a RenderNode. Like backdrop
+    // capture, that can crash HWUI when replaying an embedded WebView GL functor.
+    val overscroll = if (conversationCanSampleBackdrop(items)) rememberOverscrollEffect() else null
     LazyColumn(modifier.testTag("conversation-timeline"), state = listState, contentPadding = contentPadding,
-        verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        overscrollEffect = overscroll,
+        verticalArrangement = Arrangement.spacedBy(if (compact) 6.dp else 12.dp)) {
         if (hasOlder) item("older", contentType = "older") {
-            Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                TextButton(onOlder, enabled = olderEnabled) { Text(stringResource(R.string.chat_older)) }
+            Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+                TextButton(onOlder, enabled = olderEnabled) {
+                    if (olderLoading) CircularProgressIndicator(Modifier.size(16.dp).padding(end = 4.dp), strokeWidth = 2.dp)
+                    Text(stringResource(if (olderLoading) R.string.reader_history_loading else R.string.chat_older))
+                }
+                historyNotice?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
             }
         }
-        items(items, key = { it.key }, contentType = { it::class }) { item ->
-            when (item) {
-                is ChatItem.User -> UserMessage(item, actions)
-                is ChatItem.Assistant -> AssistantMessage(item, agentName, actions)
-                is ChatItem.Tool -> ToolCard(item, actions)
-                is ChatItem.Changes -> ChangesRow(item)
-                is ChatItem.Question -> AskedQuestionCard(item, actions.onTerminal)
+        if (hasNewer) item("history-window", contentType = "notice") {
+            Text(stringResource(R.string.reader_history_window), style = MaterialTheme.typography.labelSmall)
+        }
+        itemsIndexed(displayed, key = { _, item -> item.key }, contentType = { _, item -> item::class }) { index, item ->
+            Column(Modifier.fillMaxWidth().padding(top = if (compact && item is ChatItem.User && item != items.firstOrNull()) 18.dp else 0.dp)
+                .testTag("chat-row:${item.key}")) {
+                if (item !is ChatItem.User && (index == 0 || displayed[index - 1] is ChatItem.User)) {
+                    Row(Modifier.padding(top = 14.dp, bottom = 10.dp), verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+                        AgentAvatar(agentKind, Modifier.size(30.dp))
+                        Text(agentName, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+                ChatTimelineItem(item, agentName, actions, compact, questionInComposer,
+                    if (item.key == focusedMessage) focusRequest else 0)
+                val keys = when (item) {
+                    is ChatItem.Process -> item.items.map { it.key }
+                    is ChatItem.Tools -> item.tools.map { it.key }
+                    else -> listOf(item.key)
+                }
+                keys.asReversed().firstNotNullOfOrNull { summaries[it] }?.let { ReaderCompletionLine(it) }
             }
         }
         if (working) item("working", contentType = "working") { WorkingRow(activity) }
+    }
+}
+
+@Composable
+internal fun ChatTimelineItem(item: ChatItem, agentName: String, actions: ChatActions, compact: Boolean,
+                              questionInComposer: Boolean = false, reveal: Int = 0) {
+    when (item) {
+        is ChatItem.User -> UserMessage(item, actions)
+        is ChatItem.Assistant -> AssistantMessage(item, agentName, actions)
+        is ChatItem.Thinking -> ThinkingMessage(item, actions, compact, reveal)
+        is ChatItem.Tool -> ToolCard(item, actions, compact, reveal)
+        is ChatItem.Tools -> PiToolsGroup(item, actions)
+        is ChatItem.Process -> PiProcessGroup(item, agentName, actions)
+        is ChatItem.Changes -> ChangesRow(item)
+        is ChatItem.Question -> AskedQuestionCard(item, actions.onTerminal, questionInComposer)
+    }
+}
+
+@Composable
+private fun ThinkingMessage(item: ChatItem.Thinking, actions: ChatActions, compact: Boolean, reveal: Int = 0) {
+    var expanded by rememberSaveable(item.key) { mutableStateOf(false) }
+    LaunchedEffect(reveal) { if (reveal > 0) expanded = true }
+    Column(Modifier.fillMaxWidth()) {
+        if (compact) PiFoldLine(stringResource(if (expanded) R.string.chat_thinking_hide else R.string.chat_thinking_show),
+            expanded, { expanded = !expanded }) else TextButton({ expanded = !expanded }) {
+            Text(stringResource(if (expanded) R.string.chat_thinking_hide else R.string.chat_thinking_show))
+        }
+        if (expanded) {
+            SelectionContainer {
+                if (compact) Text(item.source.trim('\r', '\n'), Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                else CodeBox(item.source, stringResource(R.string.chat_thinking), item.key.hashCode(), actions.clipboard, preview = true)
+            }
+            if (compact) TextButton({ actions.clipboard.copy(item.source, item.key.hashCode()) }, contentPadding = PaddingValues(horizontal = 8.dp)) {
+                Text(stringResource(if (actions.clipboard.copied == item.key.hashCode()) R.string.reader_copied else R.string.reader_copy))
+            }
+            if (item.truncated) ClippedNotice()
+        }
     }
 }
 
@@ -97,9 +197,16 @@ private fun UserMessage(item: ChatItem.User, actions: ChatActions) {
     val colors = MaterialTheme.colorScheme
     val shape = RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp, bottomStart = 18.dp, bottomEnd = 6.dp)
     Row(Modifier.fillMaxWidth().padding(start = 40.dp), horizontalArrangement = Arrangement.End) {
-        Column(Modifier.clip(shape).background(colors.primary.copy(alpha = .13f).compositeOver(colors.background))
+        Column(Modifier.clip(shape).background(colors.primary.copy(alpha = .09f).compositeOver(colors.background))
             .padding(horizontal = 14.dp, vertical = 10.dp)) {
+            Text(stringResource(R.string.reader_me), Modifier.padding(bottom = 5.dp), style = MaterialTheme.typography.labelSmall,
+                color = colors.onSurfaceVariant)
             SelectionContainer { ChatBlocks(item.document.blocks, "${item.key}/", actions) }
+            item.rawSource?.let { raw ->
+                var show by rememberSaveable(item.key) { mutableStateOf(false) }
+                TextButton({ show = !show }) { Text(stringResource(R.string.reader_raw_reply)) }
+                if (show) CodeBox(raw, null, "${item.key}/raw".hashCode(), actions.clipboard, preview = true)
+            }
             if (item.truncated) ClippedNotice()
         }
     }
@@ -107,18 +214,10 @@ private fun UserMessage(item: ChatItem.User, actions: ChatActions) {
 
 @Composable
 private fun AssistantMessage(item: ChatItem.Assistant, agentName: String, actions: ChatActions) {
-    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        if (item.startsTurn) Text(agentName, style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant)
-        SelectionContainer { ChatBlocks(item.document.blocks, "${item.key}/", actions) }
+    Column(Modifier.fillMaxWidth().padding(vertical = 2.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (item.document.rich) InlineRichMessage(item, actions)
+        else SelectionContainer { ChatBlocks(item.document.blocks, "${item.key}/", actions) }
         if (item.truncated) ClippedNotice()
-        if (item.document.rich) DisableSelection {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(stringResource(R.string.chat_rich_hint), Modifier.weight(1f), style = MaterialTheme.typography.labelMedium,
-                    color = glassPalette().textTertiary)
-                TextButton({ actions.onReader(item.source) }) { Text(stringResource(R.string.chat_rich_reader)) }
-            }
-        }
     }
 }
 
@@ -128,7 +227,7 @@ private fun ClippedNotice() {
         color = MaterialTheme.colorScheme.onSurfaceVariant)
 }
 
-private val ChatBody: TextStyle @Composable get() = MaterialTheme.typography.bodyLarge.copy(lineHeight = 24.sp)
+private val ChatBody: TextStyle @Composable get() = MaterialTheme.typography.bodyLarge.copy(fontSize = 16.sp, lineHeight = 27.sp)
 
 @Composable
 internal fun ChatBlocks(blocks: List<ChatBlock>, path: String, actions: ChatActions) {
@@ -179,7 +278,8 @@ private fun ChatBlockView(block: ChatBlock, path: String, actions: ChatActions) 
 
 /** Raw text with its own copy action. Long output starts collapsed so layout stays bounded. */
 @Composable
-internal fun CodeBox(text: String, label: String?, copyKey: Int, clipboard: ReaderClipboard, preview: Boolean = false) {
+internal fun CodeBox(text: String, label: String?, copyKey: Int, clipboard: ReaderClipboard, preview: Boolean = false,
+                     showHeader: Boolean = true) {
     val colors = MaterialTheme.colorScheme
     val palette = glassPalette()
     val shape = RoundedCornerShape(12.dp)
@@ -191,7 +291,7 @@ internal fun CodeBox(text: String, label: String?, copyKey: Int, clipboard: Read
     Column(Modifier.fillMaxWidth().clip(shape).background(colors.surfaceContainerHighest.copy(alpha = .7f))
         .border(GlassHairline, palette.hairline, shape)) {
         // Selecting a message copies its words, not the controls' labels.
-        DisableSelection {
+        if (showHeader) DisableSelection {
             Row(Modifier.fillMaxWidth().padding(start = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(label.orEmpty(), Modifier.weight(1f), style = MaterialTheme.typography.labelSmall, color = palette.textTertiary,
                     maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -287,34 +387,42 @@ private fun toolStateLabel(state: ToolState): String = stringResource(when (stat
 })
 
 @Composable
-private fun ToolCard(item: ChatItem.Tool, actions: ChatActions) {
+internal fun ToolCard(item: ChatItem.Tool, actions: ChatActions, compact: Boolean = false, reveal: Int = 0) {
     val colors = MaterialTheme.colorScheme
     val palette = glassPalette()
     val motion = rememberPebrelMotion()
     val shape = RoundedCornerShape(14.dp)
     var expanded by rememberSaveable(item.key) { mutableStateOf(false) }
+    LaunchedEffect(reveal) { if (reveal > 0) expanded = true }
     val failed = item.state == ToolState.Failed
     val stateLabel = toolStateLabel(item.state)
     val name = toolDisplayName(item.name) ?: stringResource(R.string.chat_tool_result)
     val rotation by animateFloatAsState(if (expanded) 90f else 0f, motion.toggleSpring(), label = "tool-chevron")
-    Column(Modifier.fillMaxWidth().animateContentSize(motion.expandSpring()).clip(shape)
+    Column(Modifier.fillMaxWidth().animateContentSize(motion.expandSpring()).then(if (compact) Modifier.toolFrame(failed) else Modifier.clip(shape)
         .background(if (failed) colors.error.copy(alpha = .08f) else colors.onSurface.copy(alpha = .035f))
-        .border(GlassHairline, if (failed) colors.error.copy(alpha = .4f) else palette.hairline, shape)) {
+        .border(GlassHairline, if (failed) colors.error.copy(alpha = .4f) else palette.hairline, shape))) {
         Row(Modifier.fillMaxWidth().pressClickable(role = Role.Button) { expanded = !expanded }
             .semantics { stateDescription = stateLabel }
-            .heightIn(min = 48.dp).padding(horizontal = 12.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            Glyph(toolIcon(item.kind), Modifier.size(18.dp), if (failed) colors.error else colors.onSurfaceVariant)
-            Column(Modifier.weight(1f)) {
+            .heightIn(min = if (compact) 40.dp else 48.dp).padding(horizontal = if (compact) 10.dp else 12.dp,
+                vertical = if (compact) 4.dp else 8.dp),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(if (compact) 7.dp else 10.dp)) {
+            Glyph(toolIcon(item.kind), Modifier.size(if (compact) 15.dp else 18.dp), if (failed) colors.error else colors.onSurfaceVariant)
+            if (compact) Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(name, Modifier.widthIn(max = 124.dp), style = MaterialTheme.typography.labelMedium,
+                    color = if (failed) colors.error else colors.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (item.summary.isNotEmpty()) Text(item.summary, Modifier.weight(1f), style = MaterialTheme.typography.labelSmall,
+                    color = colors.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            } else Column(Modifier.weight(1f)) {
                 Text(name, style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-                    color = colors.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    color = if (failed) colors.error else colors.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 if (item.summary.isNotEmpty()) Text(item.summary, style = MaterialTheme.typography.bodySmall.copy(
                     fontFamily = LocalTerminalFont.current), color = colors.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             ToolStateMark(item.state, stateLabel)
             Glyph(R.drawable.ic_chevron, Modifier.size(14.dp).graphicsLayer { rotationZ = rotation })
         }
-        if (expanded) Column(Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, bottom = 12.dp),
+        if (expanded) Column(Modifier.fillMaxWidth().padding(start = if (compact) 34.dp else 40.dp, end = 12.dp, bottom = 12.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)) {
             if (item.input.isNotBlank()) CodeBox(item.input, stringResource(R.string.chat_tool_input),
                 "${item.key}/input".hashCode(), actions.clipboard, preview = true)
@@ -341,7 +449,7 @@ private fun ToolStateMark(state: ToolState, label: String) {
 
 /** Display-only: answering goes through the desktop's prompt identity, or the terminal. */
 @Composable
-private fun AskedQuestionCard(item: ChatItem.Question, onTerminal: () -> Unit) {
+internal fun AskedQuestionCard(item: ChatItem.Question, onTerminal: () -> Unit, inComposer: Boolean) {
     val colors = MaterialTheme.colorScheme
     val palette = glassPalette()
     val shape = RoundedCornerShape(16.dp)
@@ -349,7 +457,7 @@ private fun AskedQuestionCard(item: ChatItem.Question, onTerminal: () -> Unit) {
         .border(GlassHairline, palette.hairline, shape).padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Glyph(R.drawable.ic_chat, Modifier.size(16.dp), colors.primary)
-            Text(stringResource(R.string.chat_question), Modifier.weight(1f), style = MaterialTheme.typography.labelMedium,
+            Text(stringResource(if (item.async) R.string.codex_questions else R.string.chat_question), Modifier.weight(1f), style = MaterialTheme.typography.labelMedium,
                 color = colors.primary)
             if (item.answered) Text(stringResource(R.string.chat_question_answered), style = MaterialTheme.typography.labelMedium,
                 color = colors.onSurfaceVariant)
@@ -358,13 +466,23 @@ private fun AskedQuestionCard(item: ChatItem.Question, onTerminal: () -> Unit) {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 if (question.header.isNotEmpty()) Text(question.header, style = MaterialTheme.typography.labelSmall,
                     color = palette.textTertiary)
-                Text(question.question, style = MaterialTheme.typography.titleSmall, color = colors.onSurface)
+                Text(question.question, style = MaterialTheme.typography.titleMedium, color = colors.onSurface)
                 if (question.multiple) Text(stringResource(R.string.chat_multiple_choice), style = MaterialTheme.typography.labelMedium,
                     color = colors.onSurfaceVariant)
                 question.options.forEachIndexed { index, option -> OptionRow(index + 1, option.label, option.description) }
             }
         }
-        if (!item.answered) TextButton(onTerminal, Modifier.align(Alignment.End)) { Text(stringResource(R.string.chat_question_terminal)) }
+        if (item.answered && !item.result.isNullOrBlank()) {
+            var expanded by rememberSaveable(item.key) { mutableStateOf(false) }
+            SelectionContainer { Text(item.result, style = MaterialTheme.typography.bodySmall,
+                maxLines = if (expanded) Int.MAX_VALUE else 6, overflow = TextOverflow.Ellipsis) }
+            TextButton({ expanded = !expanded }) { Text(stringResource(if (expanded) R.string.pi_collapse else R.string.pi_expand)) }
+        }
+        if (!item.answered) {
+            if (item.async) TextButton(onTerminal, Modifier.align(Alignment.End)) { Text(stringResource(R.string.codex_check_terminal)) }
+            else if (inComposer) Text(stringResource(R.string.pi_question_below), style = MaterialTheme.typography.labelMedium)
+            else TextButton(onTerminal, Modifier.align(Alignment.End)) { Text(stringResource(R.string.chat_question_terminal)) }
+        }
     }
 }
 
@@ -388,23 +506,6 @@ private fun OptionRow(number: Int, label: String, description: String) {
         }
     }
 }
-
-@Composable
-private fun ChangesRow(item: ChatItem.Changes) {
-    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = .4f))
-        .padding(horizontal = 12.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-        Text(pluralStringResource(R.plurals.chat_files_changed, item.files.size, item.files.size),
-            style = MaterialTheme.typography.labelLarge)
-        item.files.take(CHANGED_FILES).forEach { file ->
-            Text(file.substringAfterLast('/'), style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-        if (item.files.size > CHANGED_FILES) Text("+${item.files.size - CHANGED_FILES}", style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant)
-    }
-}
-
-private const val CHANGED_FILES = 5
 
 @Composable
 private fun WorkingRow(activity: String) {

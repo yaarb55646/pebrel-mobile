@@ -22,7 +22,7 @@ pub(crate) mod remote;
 pub(crate) use event::CodexHookMode;
 pub use event::{
     AiBackgroundTasks, AiHookCapabilities, AiHookEvent, AiHookKind, AiPermissionMode,
-    AiTurnOutcome, AttentionContext, capabilities_for,
+    AiTurnOutcome, AttentionContext, PiReaderCursor, capabilities_for,
 };
 pub use ordering::GateVerdict;
 pub(crate) use ordering::{accept_for_pane, reorder_batch};

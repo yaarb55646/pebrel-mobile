@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="agent_avatar_crop_title">裁剪 %1$s 头像</string>
+    <string name="agent_avatar_crop_instructions">拖动调整位置，双指捏合缩放。</string>
+    <string name="agent_avatar_crop_preview">头像裁剪预览</string>
+    <string name="agent_avatar_crop_reset">重置裁剪</string>
+</resources>

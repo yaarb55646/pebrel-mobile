@@ -255,6 +255,13 @@ impl AttentionContext {
     }
 }
 
+/// Live Pi tree position supplied by its owning extension.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+pub struct PiReaderCursor {
+    pub branch: String,
+    pub leaf: Option<String>,
+}
+
 /// A typed AI-CLI lifecycle event, parsed from one pipe connection.
 #[derive(Debug, Clone)]
 pub struct AiHookEvent {
@@ -287,6 +294,8 @@ pub struct AiHookEvent {
     pub session_id: Option<String>,
     /// Exact native file and owner lifetime used by durable session recovery.
     pub session_file: Option<String>,
+    /// Live branch position, never persisted as a recovery target.
+    pub pi_reader: Option<PiReaderCursor>,
     pub bridge_instance: Option<String>,
     /// Provider 给出的幂等身份；只在同一 source/session/pane 内去重。
     pub event_id: Option<String>,

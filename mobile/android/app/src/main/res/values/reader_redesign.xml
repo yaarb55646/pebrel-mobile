@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="reader_remote_terminal">Remote terminal</string>
+    <string name="reader_more">More reading options</string>
+    <string name="reader_terminal_hint">Terminal notice · tap for details</string>
+    <string name="reader_terminal_colour">Red terminal text · tap for details</string>
+    <string name="reader_terminal_retry">Terminal retry notice · tap for details</string>
+    <string name="reader_context_used">Context %1$s%% used</string>
+    <string name="reader_context_unknown">Context usage unavailable</string>
+    <string name="reader_completed_duration">Worked for %1$s</string>
+    <string name="reader_me">Me</string>
+    <string name="reader_raw_reply">Original reply record</string>
+    <string name="reader_immersive">Immersive reading</string>
+</resources>

@@ -13,6 +13,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.ExperimentalAnimationApi
+import androidx.compose.animation.core.updateTransition
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
@@ -29,6 +30,16 @@ import io.github.kuddev.pebrel.mobile.ui.*
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.CancellationException
 
+internal fun readableAgent(kind: String?, session: String?): ConversationIdentity? =
+    if (kind in setOf("codex", "claude", "pi") && !session.isNullOrBlank())
+        ConversationIdentity(checkNotNull(kind), session)
+    else null
+
+internal fun matchingReaderAgent(
+    pane: DesktopPane?, process: Long?, expectedProcess: Long?, kind: String, session: String,
+): ConversationIdentity? = readableAgent(pane?.agent?.kind, pane?.agent?.session)
+    ?.takeIf { process == expectedProcess && it.kind == kind && it.session == session }
+
 /** Activity owns navigation only; transports, terminal state and drafts live in the application. */
 class MainActivity : ComponentActivity() {
     private val launchTarget = mutableStateOf<Intent?>(null)
@@ -38,7 +49,7 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         // Three-button navigation would otherwise sit on a white scrim, a band of another color under every page.
         if (Build.VERSION.SDK_INT >= 29) window.isNavigationBarContrastEnforced = false
-        launchTarget.value = intent
+        if (savedInstanceState == null) launchTarget.value = intent
         setContent { PebrelTheme { Workspace((application as PebrelApplication).sessions, launchTarget.value) } }
     }
 
@@ -91,6 +102,7 @@ class MainActivity : ComponentActivity() {
         var login by remember { mutableStateOf<HostProfile?>(null) }
         var pendingAttachment by remember { mutableStateOf<RemoteAttachment?>(null) }
         var switcher by remember { mutableStateOf(false) }
+        var creatingAgent by remember { mutableStateOf(false) }
         val desktop = desktops.find { it.id == desktopId }
         val pane = desktop?.panes?.find { it.id == paneId && it.window == windowId }
         val fileTab = desktop?.tabs?.find { it.id == fileTabId && it.window == windowId }
@@ -118,17 +130,30 @@ class MainActivity : ComponentActivity() {
                 if (next == null) showPage("sftp") else openSftpTab(next)
             }
         }
-        fun openPane(id: String, entry: DesktopPane) {
-            paneProcess = desktops.find { it.id == id }?.runtimeProcess
-            desktopId = id; windowId = entry.window; paneId = entry.id; showPage("pane"); switcher = false
+        fun openReader(identity: ConversationIdentity) {
+            chatKind = identity.kind
+            chatSession = identity.session
+            showPage("conversation")
+            switcher = false
         }
-        fun openTab(id: String, entry: DesktopTab) {
+        fun openPane(id: String, entry: DesktopPane, preferReader: Boolean) {
+            paneProcess = desktops.find { it.id == id }?.runtimeProcess
+            desktopId = id
+            windowId = entry.window
+            paneId = entry.id
+            switcher = false
+            val identity = readableAgent(entry.agent?.kind, entry.agent?.session)
+            if (preferReader && identity != null) openReader(identity) else showPage("pane")
+        }
+        fun openTerminalPane(id: String, entry: DesktopPane) = openPane(id, entry, preferReader = false)
+        fun openHomePane(id: String, entry: DesktopPane) = openPane(id, entry, preferReader = true)
+        fun navigateTab(id: String, entry: DesktopTab, preferReader: Boolean) {
             val owner = desktops.find { it.id == id } ?: return
             credentialScope.launch {
                 try {
                     if (owner.allowInput && owner.status == "ready" && entry.id != null && !entry.active) repository.desktopTabs(id).focus(entry)
                     val terminal = entry.primaryPane
-                    if (terminal != null) openPane(id, terminal)
+                    if (terminal != null) openPane(id, terminal, preferReader)
                     else if (entry.readable) {
                         desktopId = id; windowId = entry.window; fileTabId = entry.id.orEmpty()
                         paneProcess = owner.runtimeProcess; switcher = false; showPage("file")
@@ -137,6 +162,8 @@ class MainActivity : ComponentActivity() {
                 catch (error: Exception) { repository.error.value = tabFailureCode(error) }
             }
         }
+        fun openTerminalTab(id: String, entry: DesktopTab) = navigateTab(id, entry, preferReader = false)
+        fun openHomeTab(id: String, entry: DesktopTab) = navigateTab(id, entry, preferReader = true)
         LaunchedEffect(desktopId, relays) {
             if (page in setOf("pane", "desktop", "git", "file", "conversation")) repository.restoreDesktop(desktopId)?.let { desktopId = it }
         }
@@ -194,7 +221,7 @@ class MainActivity : ComponentActivity() {
             val destination = when {
                 page == "sftp_file" -> "sftp"
                 page in setOf("sftp", "ssh_chat") -> "terminal"
-                page in setOf("git", "conversation") && desktop != null -> "pane"
+                page == "git" && desktop != null -> "pane"
                 page in setOf("pane", "file") && desktop != null -> "desktop"
                 else -> "home"
             }
@@ -209,23 +236,30 @@ class MainActivity : ComponentActivity() {
                 paneId = target.getLongExtra("pane", -1)
                 paneProcess = target.getLongExtra("process", -1).takeIf { it >= 0 }
                 repository.restoreDesktop(desktopId)?.let { desktopId = it }
-                showPage("pane")
+                val identity = readableAgent(target.getStringExtra("agent_kind"), target.getStringExtra("agent_session"))
+                if (paneProcess != null && identity != null) openReader(identity) else showPage("pane")
+                switcher = false
             }
         }
         val paneFrame = desktopOutput.frame.takeIf {
             page == "pane" && desktopOutput.target == "$desktopId:$windowId:$paneId"
         }
         // Sheets open in their own window; they blur this recorded window, never their own content.
-        val overlay = rememberGlassOverlay()
+        val navigation = updateTransition(page, label = "workspace-navigation")
+        val readerTransition = readerRouteUsesWebView(navigation.currentState) || readerRouteUsesWebView(navigation.targetState)
+        val overlay = rememberGlassOverlay(sampleBackdrop = !readerTransition)
         CompositionLocalProvider(LocalGlassOverlay provides overlay) {
         DesktopTerminalTheme(paneFrame, systemBars = true) {
         Surface(Modifier.fillMaxSize().glassOverlaySource(overlay), color = MaterialTheme.colorScheme.background) {
             Column(Modifier.fillMaxSize().systemBarsPadding().imePadding()) {
-                AnimatedContent(
+                navigation.AnimatedContent(
                     modifier = Modifier.fillMaxSize(),
-                    targetState = page,
-                    transitionSpec = { motion.pageTransition(if (pageDirection == "back") PebrelNavigationDirection.Backward else PebrelNavigationDirection.Forward) },
-                    label = "workspace_page",
+                    transitionSpec = {
+                        // Alpha transitions also force offscreen surfaces. Do not fade a WebView route in/out.
+                        val safeMotion = if (readerRouteUsesWebView(initialState) || readerRouteUsesWebView(targetState))
+                            PebrelMotion(animationsEnabled = false) else motion
+                        safeMotion.pageTransition(if (pageDirection == "back") PebrelNavigationDirection.Backward else PebrelNavigationDirection.Forward)
+                    },
                 ) { route ->
                 Column(Modifier.fillMaxSize()) {
                 when (route) {
@@ -295,35 +329,35 @@ class MainActivity : ComponentActivity() {
                             onGit = {
                                 gitCwd = pane.cwd; gitGeneration = desktop.connectionGeneration; paneProcess = desktop.runtimeProcess
                                 showPage("git")
-                            }, onConversation = {
-                                chatKind = pane.agent?.kind.orEmpty(); chatSession = pane.agent?.session.orEmpty()
-                                showPage("conversation")
+                            }, onConversation = readableAgent(pane.agent?.kind, pane.agent?.session)?.let { identity ->
+                                { openReader(identity) }
                             })
                         else {
                             PageHeader(stringResource(R.string.computer_tabs), ::back)
-                            HelperText(if (desktop?.status == "connecting") stringResource(R.string.desktop_reconnecting)
+                            HelperText(if (desktop?.status in setOf("connecting", "reconnecting")) stringResource(R.string.desktop_reconnecting)
                                 else stringResource(R.string.desktop_session_changed), Modifier.padding(22.dp))
                             if (desktop != null) TextButton({ openDesktop(desktop.id) }) { Text(stringResource(R.string.computer_tabs)) }
                         }
                     }
                     "git" -> GitScreen(DesktopGitTarget(desktopId, windowId, paneId, gitCwd, gitGeneration, paneProcess), repository, ::back)
                     "conversation" -> {
-                        if (desktop != null && pane != null && paneProcess == desktop.runtimeProcess &&
-                            chatKind in setOf("codex", "claude") && chatSession.isNotEmpty()) {
-                            ConversationScreen(desktop, pane, ConversationIdentity(chatKind, chatSession), repository,
-                                ::back, { switcher = true }, { openTab(desktopId, it) })
+                        val current = matchingReaderAgent(pane, desktop?.runtimeProcess, paneProcess, chatKind, chatSession)
+                        if (desktop != null && pane != null && current != null) key(desktop.id, desktop.runtimeProcess,
+                            pane.window, pane.id, current.kind, current.session) {
+                            if (current.kind == "pi") PiReaderScreen(desktop, pane, repository, ::back, { switcher = true })
+                            else ConversationScreen(desktop, pane, current, repository,
+                                ::back, { switcher = true }, { openHomeTab(desktopId, it) })
                         } else {
                             PageHeader(stringResource(R.string.chat_title), ::back)
-                            HelperText(stringResource(R.string.chat_unavailable), Modifier.padding(22.dp))
-                            if (chatSession.isEmpty() && pane?.agent?.kind == chatKind && pane.agent.session != null) {
-                                LaunchedEffect(pane.agent.session) { chatSession = pane.agent.session.orEmpty() }
-                            }
+                            val label = if (desktop?.status in setOf("connecting", "reconnecting"))
+                                R.string.desktop_reconnecting else R.string.chat_unavailable
+                            HelperText(stringResource(label), Modifier.padding(22.dp))
                         }
                     }
                     "file" -> {
                         if (desktop != null && fileTab?.readable == true && (paneProcess == null || paneProcess == desktop.runtimeProcess)) {
                             key(desktopId, fileTab.key) {
-                                DesktopFileScreen(desktop, fileTab, repository, ::back, { switcher = true }, { openTab(desktopId, it) })
+                                DesktopFileScreen(desktop, fileTab, repository, ::back, { switcher = true }, { openTerminalTab(desktopId, it) })
                             }
                         } else {
                             PageHeader(stringResource(R.string.computer_tabs), ::back)
@@ -333,23 +367,35 @@ class MainActivity : ComponentActivity() {
                     }
                     "desktop" -> {
                         val profile = desktop?.relayProfile ?: relays.find { it.id == desktop?.host?.id }
-                        DesktopTabsPage(desktop, repository, ::back, { openTab(desktopId, it) }, { openPane(desktopId, it) },
+                        DesktopTabsPage(desktop, repository, ::back, { openTerminalTab(desktopId, it) }, { openTerminalPane(desktopId, it) },
                             onRetry = profile?.let { saved -> { openDesktop(repository.connectRelay(saved)) } },
                         ) { repository.closeDesktop(desktopId); back() }
                     }
-                    else -> HomeScreen(sessions, hosts, desktops, relays, ::openSession, { switcher = true }, { showPage("hosts") },
-                        { connectHost(it) }, { editHost = it; hostForm = true }, { deleteHost = it }, { editHost = null; hostForm = true },
-                        ::openDesktop, { openDesktop(repository.connectRelay(it)) }, { showPage("computers") }, { addRelay = true },
-                        openLocal, { deployRelay = true }, ::openPane, ::openTab, sheetOpen = switcher, header = {
-                            HomeHeader({ settingsInitial = ""; showPage("settings") }, { settingsInitial = "notices"; showPage("settings") },
-                                showNotices = !isHomeEmpty(sessions, hosts, desktops, relays))
-                        })
+                    else -> HomeScreen(
+                        sessions, desktops, relays, ::openSession, ::openDesktop,
+                        onRelay = { openDesktop(repository.connectRelay(it)) },
+                        onAddRelay = { addRelay = true },
+                        onPane = ::openHomePane,
+                        onTab = ::openHomeTab,
+                        onNewAgent = { creatingAgent = true },
+                        onSettings = { settingsInitial = ""; showPage("settings") },
+                        onNotices = { settingsInitial = "notices"; showPage("settings") },
+                        onTailnet = { settingsInitial = "tailnet"; showPage("settings") },
+                        onComputers = { showPage("computers") },
+                        onHosts = { showPage("hosts") },
+                        onLocal = openLocal,
+                        onDeployRelay = { deployRelay = true },
+                        sheetOpen = switcher || creatingAgent || addRelay || deployRelay,
+                    )
                 }
                 }
                 }
             }
         }
         }
+        if (creatingAgent) NewAgentSheet(desktops, repository, { creatingAgent = false }, {
+            creatingAgent = false; showPage("computers")
+        }, { id, pane -> creatingAgent = false; openHomePane(id, pane) })
         if (switcher) SessionSwitcherSheet({ switcher = false }) {
             val current = sessions.find { it.id == selected }
             if (current?.host != null) NavigationRow(R.drawable.ic_plus,
@@ -374,8 +420,11 @@ class MainActivity : ComponentActivity() {
                     NavigationRow(card.tab?.let(::tabIcon) ?: R.drawable.ic_monitor,
                         card.tab?.displayTitle ?: card.pane?.displayTitle ?: computer.host.name,
                         "${computer.host.name} · ${statusLabel(computer.status)}") {
-                        card.tab?.let { openTab(computer.id, it) }
-                            ?: card.pane?.let { openPane(computer.id, it) } ?: openDesktop(computer.id)
+                        when {
+                            card.pane != null -> openHomePane(computer.id, card.pane)
+                            card.tab != null -> openHomeTab(computer.id, card.tab)
+                            else -> openDesktop(computer.id)
+                        }
                     }
                 }
             }

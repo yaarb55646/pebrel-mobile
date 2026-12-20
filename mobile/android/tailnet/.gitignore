@@ -1,0 +1,4 @@
+# Generated only by mobile/tailnet/build.ps1; keep maintained native source outside this directory.
+/pebrel-tailnet.aar
+/pebrel-tailnet-sources.jar
+/assets/
